@@ -11,6 +11,39 @@ npm start          # builds the app, then serves it at http://127.0.0.1:3311
 # or: npm run dev  # Vite dev server with hot reload at http://127.0.0.1:5173 (the API is built in)
 ```
 
+## Guided tasks (☰ → *Guided tasks…*, or `/?view=tasks`)
+
+Steer Claude toward *your* solution, then see exactly what it built. Open a git repository and create a task; the
+view has a status strip (what stage you're in and what is waiting on you), five lanes, an editor on the right and
+an activity log at the bottom.
+
+1. **Spec.** Write the problem and acceptance criteria (`- **AC-1:** Given…, when…, then…`) in the editor.
+   *Review ACs* has Claude mark each one testable or vague, with the test that would prove it and a better
+   wording. You mark the spec ready.
+2. **Design.** Your hypothesis, design choices (`- **D-1:** …`), code practice and the files you expect to touch.
+   Add **code sketches** (types, signatures) in the editor, **browse the repo** and 📌 pin lines into the design,
+   or **open a worktree** and write real code before the build. *✎ Sketch board* opens this task's whiteboard
+   (with the repo as its project folder) for drawing it by hand. *Check* looks only for gaps; it never rewrites
+   your design.
+3. **Plan.** Claude maps every design choice onto the code (`path:line`), lists concerns with evidence, risks, and
+   small tasks tied to ACs, each with its files and proof. Decide every card: tasks *Approve / Modify / Reject*,
+   concerns *Accept / Keep my design / Modify* (with a note). *Revise plan* changes only what you rejected,
+   modified or accepted; approved items stay exactly as they were.
+4. **Build.** Enabled only when every item is decided. Claude builds one task at a time in
+   `code-reviews/<task>/` (a git worktree; nothing is committed). A PreToolUse hook (`server/gw-gate.mjs`) refuses
+   any edit while something is unapproved or outside the task's files. When Claude needs to leave the plan it
+   stops and raises a **DEV-n** card; approve or reject it and resume. Each finished task records its own diff.
+5. **Review.** Click a task to see its diff. *Prepare walkthrough* gives a step-by-step narration (◀ ▶), an AC
+   checklist and a PR draft. Select lines in a diff and comment, then *Fix comments* has Claude address them in the
+   worktree. vaayu's `:worktrees` shows the same worktree.
+
+Everything lives in `<repo>/.claude/work/<task>/` (`state.json` plus `01-spec.md`, `02-design.md`, `sketches/`,
+`03-plan.md`, `decisions.md`, `build-log.md`), and both `.claude/work/` and `code-reviews/` are added to
+`.git/info/exclude`. The view updates live when those files change, so the terminal `/gw-*` skills from
+[guided-agent-workflow](https://github.com/krshrimali/guided-agent-workflow) work on the same task. Hand edits to
+`decisions.md` are read back. Claude stays read-only everywhere except the build and fix runs, which can write only
+inside the task's worktree.
+
 ## Boards
 
 Click the board name at the top left (or ☰ → *Boards…*) to see all your boards with thumbnails. From there you can

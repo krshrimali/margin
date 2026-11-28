@@ -16,6 +16,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { createTasks } from "./tasks.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DATA_DIR = path.resolve(process.env.WHITEBOARD_DATA || path.join(ROOT, "data"));
@@ -842,6 +843,7 @@ async function withBoardLock(id, work) {
 }
 const revision = (bytes) => '"' + crypto.createHash("sha256").update(bytes).digest("hex") + '"';
 
+let handleTasks = null;
 export async function apiHandler(req, res, next) {
   const url = new URL(req.url, "http://localhost");
   if (!url.pathname.startsWith("/api/")) return next?.();
@@ -969,6 +971,9 @@ export async function apiHandler(req, res, next) {
     }
 
     if (url.pathname === "/api/ask" && req.method === "POST") return await handleAsk(req, res);
+    if (url.pathname === "/api/tasks" || url.pathname.startsWith("/api/tasks/") || url.pathname.startsWith("/api/fs/")) {
+      return await (handleTasks ||= createTasks({ runClaude, readBody, send }))(req, res, url);
+    }
     send(res, 404, { error: "unknown endpoint" });
   } catch (e) {
     console.error(e);

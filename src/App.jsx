@@ -421,6 +421,7 @@ export default function App() {
       >
         <MainMenu>
           <MainMenu.Item onSelect={() => setBoardsSignal((n) => n + 1)} shortcut="">Boards…</MainMenu.Item>
+          <MainMenu.Item onSelect={() => { location.href = "/?view=tasks"; }} shortcut="">Guided tasks…</MainMenu.Item>
           <MainMenu.Item onSelect={() => ui.set((s) => ({ ...s, panel: true }))} shortcut="Alt+M">Comments…</MainMenu.Item>
           <MainMenu.Separator />
           <MainMenu.DefaultItems.LoadScene />
