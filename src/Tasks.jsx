@@ -143,7 +143,32 @@ export default function Tasks() {
     if (fresh) setView({ kind: "proposal", doc: fresh, at: stamps[fresh] });
   }, [task]);
 
-  const startRun = (kind) => act("run", { kind, model, effort }).then((d) => { setRun(d.run); setLog(d.run.log); setLogOpen(true); }).catch(() => {});
+  // The task's own whiteboard, opened in a new tab; `ask` makes Claude draw on it as soon as it opens.
+  const openBoard = async (ask) => {
+    const w = window.open("about:blank", "_blank");
+    try {
+      const id = task.board?.id || (await act("board")).board?.id;
+      if (!id) throw new Error("Could not create the task's board.");
+      const u = `/?board=${encodeURIComponent(id)}${ask ? `&ask=${encodeURIComponent(ask)}` : ""}`;
+      if (w) w.location.href = u; else location.href = u;
+    } catch (e) {
+      w?.close();
+      setError(e.message);
+    }
+  };
+  // Claude's runs read the board, so pick up drawing done in the other tab.
+  useEffect(() => {
+    const onFocus = () => refresh.current.loadTask();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
+
+  const startRun = (kind) => {
+    // A new revision of a doc replaces the one still waiting for review.
+    const doc = { "spec-review": "spec", "design-check": "design", "design-draft": "design" }[kind];
+    if (doc && task?.proposals?.[doc] && !window.confirm(`Claude's earlier revision of the ${doc} is still waiting for your review. Running this replaces it. Continue?`)) return;
+    return act("run", { kind, model, effort }).then((d) => { setRun(d.run); setLog(d.run.log); setLogOpen(true); }).catch(() => {});
+  };
   const decide = (id, decision, note) => act("decide", { id, decision, note }).catch(() => {});
 
   const openProject = () => { const p = projectInput.trim(); LS.set("gw.project", p); setSlug(""); setTask(null); setProject(p); };
@@ -170,7 +195,7 @@ export default function Tasks() {
   return (
     <div className="gw">
       <header className="gw-top">
-        <a className="gw-brand" href={`/?board=${slug ? `task-${slug}` : ""}`} title="Open this task's sketch board">✦ margin</a>
+        <a className="gw-brand" href="/" title="Back to the whiteboard">✦ margin</a>
         <span className="gw-sep">/</span>
         <button className="gw-crumb" title={root} onClick={() => { setProject(""); setRoot(""); }}>{root.split(/[\\/]/).pop() || project}</button>
         <span className="gw-sep">/</span>
@@ -182,7 +207,7 @@ export default function Tasks() {
         <div className="gw-spacer" />
         <label className="gw-mini">Model <select value={model} onChange={(e) => { setModel(e.target.value); LS.set("gw.model", e.target.value); }}>{MODELS.map((m) => <option key={m} value={m}>{m || "Default"}</option>)}</select></label>
         <label className="gw-mini">Effort <select value={effort} onChange={(e) => { setEffort(e.target.value); LS.set("gw.effort", e.target.value); }}>{EFFORTS.map((m) => <option key={m} value={m}>{m || "Default"}</option>)}</select></label>
-        {slug && <a className="gw-btn" href={`/?board=task-${slug}`} onClick={() => LS.set(`whiteboard.cwd.task-${slug}`, root)} title="Sketch your hypothesis by hand on this task's whiteboard">✎ Sketch board</a>}
+        {task && <button className="gw-btn" onClick={() => openBoard()} title="This task's own whiteboard (new tab). Claude reads it in the task's runs and can draw on it.">✎ Sketch board</button>}
       </header>
 
       {creating && <NewTask project={project} model={model} effort={effort} onClose={() => setCreating(false)} onCreated={(sl) => { setCreating(false); setSlug(sl); loadList(); }} />}
@@ -196,8 +221,8 @@ export default function Tasks() {
           <div className="gw-body">
             <div className="gw-lanes">
               <SpecLane task={task} sel={sel} setSel={setSel} setView={setView} startRun={startRun} act={act} run={run} />
-              <DesignLane task={task} sel={sel} setSel={setSel} setView={setView} startRun={startRun} act={act} run={run} project={project} />
-              <PlanLane task={task} sel={sel} setSel={setSel} startRun={startRun} run={run} act={act} />
+              <DesignLane task={task} sel={sel} setSel={setSel} setView={setView} startRun={startRun} act={act} run={run} project={project} openBoard={openBoard} />
+              <PlanLane task={task} sel={sel} setSel={setSel} startRun={startRun} run={run} act={act} openBoard={openBoard} />
               <BuildLane task={task} sel={sel} setSel={setSel} setView={setView} startRun={startRun} act={act} run={run} />
               <ReviewLane task={task} sel={sel} setSel={setSel} setView={setView} startRun={startRun} act={act} run={run} />
             </div>
@@ -285,7 +310,7 @@ const Card = ({ id, sel, onClick, tone, children, className = "" }) => (
   <button className={`gw-card ${sel ? "sel" : ""} ${tone ? `edge-${tone}` : ""} ${className}`} onClick={onClick} data-id={id}>{children}</button>
 );
 
-const PROPOSAL_LABEL = { "spec-review": "Claude's revision", "design-check": "Claude filled the gaps", "design-draft": "Claude's design", terminal: "Proposed from the terminal" };
+const PROPOSAL_LABEL = { "spec-review": "Claude's revision", board: "From your sketch board", "design-check": "Claude filled the gaps", "design-draft": "Claude's design", terminal: "Proposed from the terminal" };
 function ProposalCard({ task, doc, setView, act }) {
   const p = task.proposals?.[doc];
   if (!p) return null;
@@ -334,7 +359,7 @@ function SpecLane({ task, sel, setSel, setView, startRun, act, run }) {
   );
 }
 
-function DesignLane({ task, sel, setSel, setView, startRun, act, run }) {
+function DesignLane({ task, sel, setSel, setView, startRun, act, run, openBoard }) {
   const { derived: d, state: s } = task;
   const [name, setName] = useState("");
   const check = d.designCheckFresh ? s.design.check : null;
@@ -358,6 +383,7 @@ function DesignLane({ task, sel, setSel, setView, startRun, act, run }) {
       {check && !check.complete && check.issues.length > 0 && (
         <div className="gw-note ink"><b>Gaps</b>{check.issues.map((i, k) => <div key={k}>• <b>{i.item}</b>: {i.issue}</div>)}</div>
       )}
+      <SketchBoard task={task} act={act} openBoard={openBoard} />
       <div className="gw-group">
         <div className="gw-group-title">Code sketches</div>
         {task.sketches.map((f) => (
@@ -379,7 +405,38 @@ function DesignLane({ task, sel, setSel, setView, startRun, act, run }) {
   );
 }
 
-function PlanLane({ task, sel, setSel, startRun, run, act }) {
+const ASK_SKETCH_DESIGN = "Sketch this task's design on the board as a diagram: the parts of the code it touches (real files, functions and types), how they connect, and each design choice labelled with its D-n id. If the design is still empty, sketch the approach you would propose from the spec and the code, and title it as your proposal. If I already drew something here, build on my drawing instead of redrawing it.";
+const ASK_SKETCH_PLAN = "Draw the plan as a flow on the board: one box per task T-n in build order with its files and its decision, arrows for the order, and the ACs each serves. Mark concerns C-n next to the tasks they affect. Put it beside anything already on the board.";
+
+function SketchBoard({ task, act, openBoard }) {
+  const b = task.board;
+  return (
+    <div className="gw-group">
+      <div className="gw-group-title">Sketch board</div>
+      {b?.thumb && b.elements > 0 && (
+        <button className="gw-thumb" onClick={() => openBoard()} title="Open the task's board">
+          <img src={`/api/board/thumb?name=${encodeURIComponent(b.id)}&t=${b.thumb}`} alt="The task's sketch board" />
+        </button>
+      )}
+      <p className="gw-hint">
+        {b?.elements ? `${b.elements} item${b.elements === 1 ? "" : "s"} · edited ${ago(b.updated)}. ` : "Draw your hypothesis or design by hand. "}
+        Asks on the board know this task, and Claude can propose spec or design revisions from it.
+      </p>
+      <div className="gw-row wrap">
+        <button className="gw-btn" onClick={() => openBoard()}>Open board</button>
+        <button className="gw-btn" onClick={() => openBoard(ASK_SKETCH_DESIGN)} title="Opens the board and has Claude draw the design there">✦ Sketch the design</button>
+      </div>
+      {b && (
+        <label className="gw-check">
+          <input type="checkbox" checked={b.use} onChange={(e) => act("board", { useBoard: e.target.checked }).catch(() => {})} />
+          Claude reads the board in this task's runs (spec review, design, plan)
+        </label>
+      )}
+    </div>
+  );
+}
+
+function PlanLane({ task, sel, setSel, startRun, run, act, openBoard }) {
   const { derived: d, state: s } = task;
   const p = s.plan;
   const dec = (id) => s.decisions[id]?.decision || "pending";
@@ -394,6 +451,7 @@ function PlanLane({ task, sel, setSel, startRun, run, act }) {
       </>}>
       {!p && <p className="gw-hint">Claude reads your spec, design and sketches, maps them onto the code and proposes tasks. Nothing is built until you approve every one.</p>}
       {p?.summary && <p className="gw-hint clamp" title={p.summary}>{p.summary}</p>}
+      {p && <button className="gw-link gw-left" onClick={() => openBoard(ASK_SKETCH_PLAN)} title="Opens the task's board and has Claude draw the plan there">✦ Sketch the plan on the board</button>}
       {p?.tasks.map((t) => (
         <Card key={t.id} id={t.id} sel={sel?.id === t.id} onClick={() => setSel({ kind: "task", id: t.id })}>
           <div className="gw-card-top"><b>{t.id}</b><Chip tone={DECISION_TONE[dec(t.id)]}>{dec(t.id)}</Chip></div>

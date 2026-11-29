@@ -311,3 +311,28 @@ ${log}
 
 === diff stat against base ===
 ${diffstat}`;
+
+// Added to an ask on a task's sketch board (server/api.js), so Claude draws and reasons with the task in mind.
+export const boardTaskPrompt = ({ title, root, stage, waiting, spec, design, plan, proposals }) => `
+TASK BOARD. This board is the sketch board of the guided task "${title}" in the repository ${root}.
+The task is at the ${stage} stage (waiting on the user: ${waiting}).${proposals.length ? ` A revision of ${proposals.join(" and ")} is already waiting for their review.` : ""}
+The user sketches their hypothesis, design and plan here; read their drawings against the task's documents below,
+and when you draw, use the real names from the code (files, functions, types) and the task's ids (AC-n, D-n, T-n).
+You can read the repository; ignore code-reviews/ and .claude/.
+
+You cannot edit the task's documents, but you can PROPOSE a revision the user reviews as a diff in the Tasks view.
+Do it when the user asks to update, apply, sync or write the spec or design from the board (or it is plainly what
+they want): put the WHOLE revised document as Markdown, without front matter, in
+<task-proposal doc="design" summary="one line on what changed">...</task-proposal> (doc="spec" for the spec).
+Keep everything the user wrote that the board does not change. At most one per document. In the card, say that
+the revision is waiting for them in the Tasks view; never say the document itself changed.
+
+=== 01-spec.md ===
+${spec}
+
+=== 02-design.md ===
+${design}
+
+=== plan (task [decision]) ===
+${plan}
+`;

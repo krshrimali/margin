@@ -20,6 +20,11 @@
 //   POST /api/tasks/<slug>/run                {project, kind: spec-review|design-check|design-draft|plan|build|fix|review, model?, effort?}
 //   POST /api/tasks/<slug>/proposal           {project, doc: spec|design, action: accept|discard, content?}  Claude's revision
 //   POST /api/tasks/<slug>/decide-all         {project}  approve every pending task
+//   POST /api/tasks/<slug>/board              {project, useBoard?}  make sure the task's sketch board exists; set options
+//
+// Each task has its own whiteboard (state.board, e.g. task-<slug>-<repo hash>). The board's meta links back to
+// the task, so asks on that board get the task's docs and can propose spec/design revisions, and every
+// reasoning run here gets the board as an image plus the text and arrows on it.
 //   POST /api/tasks/<slug>/cancel             {project}
 //   GET  /api/tasks/<slug>/diff?project=&task=          files changed (whole task, or one T-n)
 //   GET  /api/tasks/<slug>/diff/file?project=&path=&task=   {before, after}
@@ -341,6 +346,52 @@ async function readProposals(P, slug, s, docs) {
   return out;
 }
 
+// Writes Claude's revision as <doc>.proposed.md, or clears it when Claude changed nothing.
+async function saveProposal(P, slug, doc, current, out, kind) {
+  const f = path.join(taskDir(P, slug), proposedName(doc));
+  const content = withFrontMatter(current, out.revised);
+  const flat = (x) => x.replace(/\s+/g, " ").trim();
+  const same = !out.revised?.trim() || flat(content) === flat(current);
+  if (same) await fsp.rm(f, { force: true });
+  else await fsp.writeFile(f, content);
+  await mutate(P, slug, (st) => {
+    st.proposals ||= {};
+    if (same) delete st.proposals[doc];
+    else st.proposals[doc] = { kind, changes: out.changes || [], summary: out.summary || "", baseHash: hash(current), at: Date.now() };
+  });
+  return !same;
+}
+
+// ------------------------------------------------------------ sketch board --
+const boardIdFor = (P, slug) => `task-${slug}-${hash(P.root).slice(0, 6)}`;
+const LABEL_KINDS = new Set(["rectangle", "ellipse", "diamond"]);
+/** What a board says in text: typed text, labelled shapes and arrows between them. Handwriting is only in the image. */
+function boardText(elements) {
+  const live = elements.filter((e) => !e.isDeleted);
+  const byId = new Map(live.map((e) => [e.id, e]));
+  const labelOf = (e) => {
+    if (!e) return "";
+    if (e.type === "text") return e.text;
+    const t = (e.boundElements || []).map((b) => byId.get(b.id)).find((x) => x?.type === "text");
+    return t?.text || e.customData?.label || "";
+  };
+  const short = (s) => String(s || "").replace(/\s+/g, " ").trim().slice(0, 160);
+  const who = (e) => (e.customData?.claude ? "[Claude] " : "");
+  const lines = [];
+  for (const e of live) {
+    if (e.type === "text" && !e.containerId) lines.push(`${who(e)}text: ${short(e.text)}`);
+    else if (LABEL_KINDS.has(e.type) && labelOf(e)) lines.push(`${who(e)}${e.type}: ${short(labelOf(e))}`);
+    else if (e.type === "arrow" && (e.startBinding || e.endBinding)) {
+      const a = short(labelOf(byId.get(e.startBinding?.elementId))) || "?";
+      const b = short(labelOf(byId.get(e.endBinding?.elementId))) || "?";
+      lines.push(`${who(e)}arrow: ${a} → ${b}${labelOf(e) ? ` (${short(labelOf(e))})` : ""}`);
+    }
+  }
+  const strokes = live.filter((e) => e.type === "freedraw").length;
+  if (strokes) lines.push(`(${strokes} hand-drawn strokes: see the image)`);
+  return { count: live.length, text: lines.slice(0, 220).join("\n") };
+}
+
 const readDocs = async (P, slug) => {
   const dir = taskDir(P, slug);
   const sk = path.join(dir, "sketches");
@@ -405,7 +456,47 @@ async function numstat(wt, from, to) {
   }).filter((f) => !(f.binary && ARTIFACT_RE.test(f.path)));
 }
 
-export function createTasks({ runClaude, readBody, send }) {
+/**
+ * boards: { dir, readMeta(id), writeMeta(id, patch) } from the whiteboard server, so a task can own a board.
+ */
+export function createTasks({ runClaude, readBody, send, boards }) {
+  const boardFile = (id) => path.join(boards.dir, `${id}.excalidraw`);
+  async function ensureBoard(P, slug) {
+    const s = await readState(P, slug);
+    const id = s.board || boardIdFor(P, slug);
+    if (!fs.existsSync(boardFile(id))) {
+      await fsp.mkdir(boards.dir, { recursive: true });
+      await fsp.writeFile(boardFile(id), JSON.stringify({ type: "excalidraw", version: 2, source: "claude-whiteboard", elements: [], appState: {}, files: {} }));
+      await boards.writeMeta(id, { elements: 0 });
+    }
+    await boards.writeMeta(id, { title: `Task: ${s.title}`, task: { project: P.root, slug } });
+    if (s.board !== id) await mutate(P, slug, (st) => { st.board = id; });
+    return id;
+  }
+  async function boardInfo(s) {
+    if (!s.board || !fs.existsSync(boardFile(s.board))) return null;
+    const st = await fsp.stat(boardFile(s.board));
+    const meta = await boards.readMeta(s.board);
+    const thumb = path.join(boards.dir, `${s.board}.png`);
+    return { id: s.board, elements: meta.elements ?? 0, updated: st.mtimeMs, thumb: fs.existsSync(thumb) ? Math.round(fs.statSync(thumb).mtimeMs) : null, use: s.useBoard !== false };
+  }
+  /** The board as input for a run: image blocks and a text section, or nothing when it is empty or turned off. */
+  async function boardInput(s) {
+    if (s.useBoard === false || !s.board || !fs.existsSync(boardFile(s.board))) return { blocks: [], text: "" };
+    let elements = [];
+    try { elements = JSON.parse(await fsp.readFile(boardFile(s.board), "utf8")).elements || []; } catch {}
+    const { count, text } = boardText(elements);
+    if (!count) return { blocks: [], text: "" };
+    const img = [`${s.board}.full.png`, `${s.board}.png`].map((f) => path.join(boards.dir, f)).find((f) => fs.existsSync(f));
+    const blocks = img ? [{ type: "text", text: "The user's SKETCH BOARD for this task:" }, { type: "image", source: { type: "base64", media_type: "image/png", data: (await fsp.readFile(img)).toString("base64") } }] : [];
+    return {
+      blocks,
+      text: `\n\n=== the user's sketch board for this task${img ? " (image attached)" : ""} ===
+What the user drew is their thinking: read it as part of their spec and design, and say so when your output follows from it.
+Items marked [Claude] were drawn by you earlier. Text, shapes and arrows on the board:
+${text || "(only handwriting: see the image)"}`,
+    };
+  }
   const claudeArgs = (opts, schema, extra = []) => {
     const a = [...extra, "--json-schema", JSON.stringify(schema)];
     if (opts.model && MODELS.has(opts.model)) a.push("--model", opts.model);
@@ -414,9 +505,9 @@ export function createTasks({ runClaude, readBody, send }) {
   };
   const readOnly = (dirs) => ["--tools", "Read,Grep,Glob", "--allowedTools", "Read", "Grep", "Glob", ...dirs.flatMap((d) => ["--add-dir", d])];
 
-  async function claude(P, slug, run, { prompt, schema, cwd, args, timeoutMs }) {
+  async function claude(P, slug, run, { prompt, schema, cwd, args, timeoutMs, board }) {
     const res = await runClaude({
-      content: [{ type: "text", text: prompt }],
+      content: [...(board?.blocks || []), { type: "text", text: prompt + (board?.text || "") }],
       args: claudeArgs(run.opts, schema, args),
       cwd,
       timeoutMs: timeoutMs || RUN_TIMEOUT_MS,
@@ -498,25 +589,27 @@ export function createTasks({ runClaude, readBody, send }) {
     const { kind } = run;
     const s = await readState(P, slug);
     const { spec, design, sketches } = await readDocs(P, slug);
+    const board = ["spec-review", "design-check", "design-draft", "plan"].includes(kind) ? await boardInput(s) : null;
+    if (board?.blocks.length) logLine(P, slug, run, "Reading your sketch board");
     if (kind === "spec-review") {
-      const { out } = await claude(P, slug, run, { prompt: T.specReviewPrompt({ spec, root: P.root }), schema: T.SPEC_REVIEW_SCHEMA, cwd: P.root, args: readOnly([P.root]) });
+      const { out } = await claude(P, slug, run, { prompt: T.specReviewPrompt({ spec, root: P.root }), schema: T.SPEC_REVIEW_SCHEMA, cwd: P.root, args: readOnly([P.root]), board });
       const { revised, changes, ...review } = out;
       await saveProposal(P, slug, "spec", spec, out, kind);
       await mutate(P, slug, (st) => { st.spec = { ...st.spec, review: { ...review, at: Date.now(), specHash: hash(spec) } }; });
     } else if (kind === "design-check") {
-      const { out } = await claude(P, slug, run, { prompt: T.designCheckPrompt({ spec, design }), schema: T.DESIGN_CHECK_SCHEMA, cwd: P.root, args: readOnly([P.root]) });
+      const { out } = await claude(P, slug, run, { prompt: T.designCheckPrompt({ spec, design }), schema: T.DESIGN_CHECK_SCHEMA, cwd: P.root, args: readOnly([P.root]), board });
       const { revised, changes, ...check } = out;
       await saveProposal(P, slug, "design", design, out, kind);
       await mutate(P, slug, (st) => { st.design = { ...st.design, check: { ...check, at: Date.now(), designHash: hash(design) } }; });
     } else if (kind === "design-draft") {
-      const { out } = await claude(P, slug, run, { prompt: T.designDraftPrompt({ spec, design, sketches, root: P.root }), schema: T.DESIGN_DRAFT_SCHEMA, cwd: P.root, args: readOnly([P.root]) });
+      const { out } = await claude(P, slug, run, { prompt: T.designDraftPrompt({ spec, design, sketches, root: P.root }), schema: T.DESIGN_DRAFT_SCHEMA, cwd: P.root, args: readOnly([P.root]), board });
       await saveProposal(P, slug, "design", design, out, kind);
     } else if (kind === "plan") {
       const d = derive(s, spec, design);
       if (d.specStatus !== "ready" || d.designStatus !== "ready") throw http(409, "Mark the spec and the design ready first.");
       const previous = s.plan ? { tasks: s.plan.tasks, concerns: s.plan.concerns } : null;
       const decisions = s.plan ? Object.fromEntries([...s.plan.tasks, ...s.plan.concerns].map((x) => [x.id, s.decisions[x.id] || { decision: "pending" }])) : null;
-      const { out } = await claude(P, slug, run, { prompt: T.planPrompt({ spec, design, sketches, previous, decisions }), schema: T.PLAN_SCHEMA, cwd: P.root, args: readOnly([P.root]) });
+      const { out } = await claude(P, slug, run, { prompt: T.planPrompt({ spec, design, sketches, previous, decisions }), schema: T.PLAN_SCHEMA, cwd: P.root, args: readOnly([P.root]), board });
       await mutate(P, slug, (st) => mergePlan(st, out));
     } else if (kind === "build") {
       const d = derive(s, spec, design);
@@ -551,21 +644,6 @@ export function createTasks({ runClaude, readBody, send }) {
       const { out } = await claude(P, slug, run, { prompt: T.reviewPrompt({ spec, plan: s.plan, log, diffstat }), schema: T.REVIEW_SCHEMA, cwd: wt, args: readOnly([wt]) });
       await mutate(P, slug, (st) => { st.review = { ...st.review, steps: out.steps, acTable: out.acTable, pr: out.pr, at: Date.now() }; });
     } else throw http(400, `Unknown run "${kind}".`);
-  }
-
-  // Writes Claude's revision as <doc>.proposed.md, or clears it when Claude changed nothing.
-  async function saveProposal(P, slug, doc, current, out, kind) {
-    const f = path.join(taskDir(P, slug), proposedName(doc));
-    const content = withFrontMatter(current, out.revised);
-    const flat = (x) => x.replace(/\s+/g, " ").trim();
-    const same = !out.revised?.trim() || flat(content) === flat(current);
-    if (same) await fsp.rm(f, { force: true });
-    else await fsp.writeFile(f, content);
-    await mutate(P, slug, (st) => {
-      st.proposals ||= {};
-      if (same) delete st.proposals[doc];
-      else st.proposals[doc] = { kind, changes: out.changes || [], summary: out.summary || "", baseHash: hash(current), at: Date.now() };
-    });
   }
 
   function mergePlan(st, out) {
@@ -621,7 +699,7 @@ export function createTasks({ runClaude, readBody, send }) {
     const s = await readState(P, slug);
     const docs = await readDocs(P, slug);
     const proposals = await readProposals(P, slug, s, docs);
-    return { slug, root: P.root, state: s, spec: docs.spec, design: docs.design, sketches: docs.sketchNames, proposals, derived: derive(s, docs.spec, docs.design, proposals), run: runInfo(P, slug) };
+    return { slug, root: P.root, state: s, spec: docs.spec, design: docs.design, sketches: docs.sketchNames, proposals, board: await boardInfo(s), derived: derive(s, docs.spec, docs.design, proposals), run: runInfo(P, slug) };
   }
 
   async function diffRange(P, slug, taskId) {
@@ -636,7 +714,7 @@ export function createTasks({ runClaude, readBody, send }) {
     return { wt, from: s.build.base, to: await snapshot(wt), live: true };
   }
 
-  return async function handleTasks(req, res, url) {
+  const handleTasks = async function handleTasks(req, res, url) {
     const q = (k) => url.searchParams.get(k);
     const body = req.method === "GET" ? {} : JSON.parse((await readBody(req)) || "{}");
     const P = await resolveProject(q("project") || body.project);
@@ -702,6 +780,7 @@ export function createTasks({ runClaude, readBody, send }) {
         await fsp.writeFile(path.join(dir, "02-design.md"), T.DESIGN_TEMPLATE({ slug, title }));
         await fsp.writeFile(path.join(dir, "state.json"), JSON.stringify({ version: 1, slug, title, created: Date.now(), updated: Date.now(), decisions: {}, deviations: [], build: { status: "idle", tasks: {} }, review: { comments: [] }, mdHash: {} }, null, 2));
         await fsp.writeFile(path.join(P.work, "CURRENT"), slug + "\n");
+        await ensureBoard(P, slug);
         return send(res, 200, { slug });
       }
     }
@@ -772,6 +851,11 @@ export function createTasks({ runClaude, readBody, send }) {
       });
       return done();
     }
+    if (action === "board" && req.method === "POST") {
+      await ensureBoard(P, slug);
+      if (typeof body.useBoard === "boolean") await mutate(P, slug, (st) => { st.useBoard = body.useBoard; });
+      return done();
+    }
     if (action === "decide-all" && req.method === "POST") {
       await mutate(P, slug, (st) => {
         for (const t of st.plan?.tasks || []) if ((st.decisions[t.id]?.decision || "pending") === "pending") st.decisions[t.id] = { decision: "approve", note: "", at: Date.now() };
@@ -820,4 +904,30 @@ export function createTasks({ runClaude, readBody, send }) {
     }
     throw http(404, "unknown endpoint");
   };
+
+  // ---- hooks for asks on a task's board (server/api.js)
+  /** The task a board belongs to, as prompt context, or null for an ordinary board. */
+  handleTasks.boardContext = async (link) => {
+    try {
+      const P = await resolveProject(link.project);
+      const t = await getTask(P, link.slug);
+      const clip = (x, n = 8000) => (x.length > n ? x.slice(0, n) + "\n…(cut)" : x);
+      const plan = t.state.plan
+        ? t.state.plan.tasks.map((x) => `${x.id} [${t.state.decisions[x.id]?.decision || "pending"}${t.state.build.tasks[x.id]?.status === "done" ? ", built" : ""}]: ${x.title} (files: ${x.files.join(", ")})`).join("\n")
+        : "(no plan yet)";
+      return { root: P.root, text: T.boardTaskPrompt({ title: t.state.title, root: P.root, stage: t.derived.stage, waiting: t.derived.waiting, spec: clip(t.spec), design: clip(t.design), plan, proposals: Object.keys(t.proposals) }) };
+    } catch {
+      return null;
+    }
+  };
+  /** Saves a spec/design revision Claude wrote while answering on the task's board. */
+  handleTasks.proposeFromBoard = async (link, doc, revised, summary) => {
+    if (!DOCS[doc]) return false;
+    const P = await resolveProject(link.project);
+    const docs = await readDocs(P, link.slug);
+    const saved = await saveProposal(P, link.slug, doc, docs[doc], { revised, summary, changes: [{ where: "sketch board", what: summary || "Revised from the board", why: "You asked for it on the task's board" }] }, "board");
+    broadcast(P, { type: "changed", slug: link.slug });
+    return saved;
+  };
+  return handleTasks;
 }

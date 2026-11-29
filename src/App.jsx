@@ -22,6 +22,17 @@ if (new URLSearchParams(location.search).get("board") !== BOARD) {
   history.replaceState(null, "", u);
 }
 
+// A guided task's own board (made by the Tasks view): its meta links back to the task.
+const TASK_BOARD = BOARD.startsWith("task-");
+const boardMeta = TASK_BOARD ? fetch(`/api/boards/${encodeURIComponent(BOARD)}`).then((r) => (r.ok ? r.json() : {})).catch(() => ({})) : Promise.resolve({});
+// ?ask=<question> (from the Tasks view's "Sketch the design" etc.) runs once when the board opens.
+const AUTO_ASK = new URLSearchParams(location.search).get("ask");
+if (AUTO_ASK) {
+  const u = new URL(location.href);
+  u.searchParams.delete("ask");
+  history.replaceState(null, "", u);
+}
+
 let boardRevision, loadFailure;
 const loadBoard = async () => {
   try {
@@ -307,6 +318,22 @@ export default function App() {
         .then((blob) => fetch(`/api/board/thumb?name=${encodeURIComponent(BOARD)}`, { method: "PUT", body: blob }))
         .catch(() => {});
     }
+    // A task board also keeps a readable image, refreshed on every save, for Claude's runs in the Tasks view.
+    if (TASK_BOARD && elements.length) {
+      exportToBlob({
+        elements,
+        files: api.getFiles(),
+        appState: { ...api.getAppState(), exportBackground: true, viewBackgroundColor: "#ffffff", exportWithDarkMode: false },
+        mimeType: "image/png",
+        exportPadding: 24,
+        getDimensions: (w, h) => {
+          const scale = Math.min(2, 1800 / Math.max(w, h));
+          return { width: w * scale, height: h * scale, scale };
+        },
+      })
+        .then((blob) => fetch(`/api/board/thumb?name=${encodeURIComponent(BOARD)}&size=full`, { method: "PUT", body: blob }))
+        .catch(() => {});
+    }
     return true;
   }, [api]);
 
@@ -391,6 +418,16 @@ export default function App() {
     [api],
   );
 
+  const [task, setTask] = useState(null);
+  useEffect(() => { boardMeta.then((m) => m.task && setTask({ ...m.task, title: m.title })); }, []);
+  const autoAsked = useRef(false);
+  useEffect(() => {
+    if (!api || !loaded || !AUTO_ASK || autoAsked.current) return;
+    autoAsked.current = true;
+    const t = setTimeout(() => ask({ scope: "board", question: AUTO_ASK, ...takeAskPrefs() }), 500);
+    return () => clearTimeout(t);
+  }, [api, loaded, ask]);
+
   const onChange = (elements, appState) => {
     const isPen = appState.activeTool.type === "custom" && appState.activeTool.customType === "pen";
     if (isPen !== penActive) setPenActive(isPen);
@@ -437,6 +474,11 @@ export default function App() {
           <MainMenu.DefaultItems.Help />
         </MainMenu>
       </Excalidraw>
+      {task && (
+        <a className="task-pill" href={`/?view=tasks&project=${encodeURIComponent(task.project)}&task=${encodeURIComponent(task.slug)}`} title="This is the task's own board. Claude reads it in the task's runs, and asks here know the task's spec, design and plan.">
+          ✦ {task.title || task.slug} <span>Open the task →</span>
+        </a>
+      )}
       <Boards board={BOARD} status={saveStatus} onOpen={openBoard} flush={flushBoard} retire={(value) => { saveRef.current.retired = value; }} openSignal={boardsSignal} />
       <PickHighlights view={view} />
       <CommentPins view={view} />

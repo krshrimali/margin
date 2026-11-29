@@ -312,3 +312,8 @@ kbd { font: 10px ui-monospace, monospace; padding: 0 3px; border: 1px solid var(
 .run-tokens, .run-cap { font-size: 11px; opacity: .6; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .run-cap { color: #e8590c; opacity: .85; }
 .claude-pop .attach-row { margin-top: 8px; }
+
+/* A guided task's own board: a link back to the task */
+.task-pill { position: fixed; left: 250px; bottom: 16px; z-index: 6; display: flex; gap: 10px; align-items: center; max-width: 60vw; padding: 6px 12px; border-radius: 999px; background: var(--wb-bg); color: var(--wb-fg); box-shadow: var(--wb-shadow); font-size: 13px; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.task-pill span { color: var(--wb-accent); font-weight: 600; }
+.task-pill:hover { outline: 1px solid var(--wb-accent); }

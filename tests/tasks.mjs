@@ -62,6 +62,20 @@ try {
 
   let t = await get(slug);
   assert.equal(t.derived.stage, "spec");
+
+  // the task's own sketch board, linked back to the task
+  assert.match(t.state.board, /^task-greet-the-user-[0-9a-f]{6}$/);
+  assert.equal(t.board.id, t.state.board);
+  assert.equal(t.board.use, true);
+  const meta = await call(`/api/boards/${t.state.board}`);
+  assert.equal(meta.title, "Task: Greet the user");
+  assert.equal(meta.task.slug, slug);
+  assert.equal(path.resolve(meta.task.project), path.resolve(t.root));
+  t = await call(`/api/tasks/${slug}/board`, J("POST", { useBoard: false }));
+  assert.equal(t.board.use, false);
+  assert.equal(t.state.board, meta.id, "the board is not recreated");
+  t = await call(`/api/tasks/${slug}/board`, J("POST", { useBoard: true }));
+  assert.equal(t.board.use, true);
   await call(`/api/tasks/${slug}/doc`, J("PUT", { name: "spec", content: t.spec.replace(/- \*\*AC-1:\*\*.*/, "- **AC-1:** Given nothing, when run, then it prints hi.") }));
   const work = path.join(repo, ".claude", "work", slug);
 

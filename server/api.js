@@ -377,7 +377,7 @@ const threadText = (thread) =>
     .map((m) => `${m.author === "claude" ? "You" : "User"}: ${String(m.text || "").slice(0, 1500)}`)
     .join("\n");
 
-function buildPrompt({ hasFocus, focusCount = 1, summary, question, scope, earlier, cwd, resumed, regions, engine = "claude", projectAccess = false, editMode = "auto", thread, attachments = [], links = [], steps = false }) {
+function buildPrompt({ hasFocus, focusCount = 1, summary, question, scope, earlier, cwd, resumed, regions, engine = "claude", projectAccess = false, editMode = "auto", thread, attachments = [], links = [], steps = false, taskText = "" }) {
   const comment = !!thread;
   const images = hasFocus
     ? `- FOCUS image${focusCount > 1 ? `s 1–${focusCount}` : ""}: ${SCOPE_LABEL[scope] || SCOPE_LABEL.new}.${focusCount > 1 ? " The user picked these parts from different places on the board; treat them together." : ""} Respond to this.
@@ -396,6 +396,7 @@ ${threadText(thread)}`
     : `${resumed ? "The user has added something new to the board in reply to your answer above.\n\n" : ""}You live inside a hand-drawn whiteboard app. The user writes and draws on the board, mostly by hand, and asks you to respond. Your reply goes on the board as a card next to their content.`;
 
   return `${intro}
+${taskText}
 
 ${engine === "codex" ? `The attached images, in order: ${hasFocus ? `FOCUS${focusCount > 1 ? ` ×${focusCount}` : ""}, CONTEXT` : "BOARD"}${regions?.length ? ", MARKS" : ""}.` : "The images attached above:"}
 ${images}${regions?.length ? "\n- MARKS image: the same board with labelled regions R1, R2…, your diagram shapes D1, D2… and your cards C1, C2…" : ""}
@@ -465,7 +466,7 @@ function visibleAnswer(text) {
 
 function parseAnswer(text) {
   let answer = visibleAnswer(text);
-  if (!answer) answer = stripMarkdown(text.replace(/<(diagram|draw|ink|edit)>[\s\S]*?<\/\1>/gi, "").trim());
+  if (!answer) answer = stripMarkdown(text.replace(/<(diagram|draw|ink|edit|task-proposal)\b[^>]*>[\s\S]*?<\/\1>/gi, "").trim());
   const m = text.match(/<diagram>([\s\S]*?)<\/diagram>/i);
   let diagram = m ? m[1].replace(/^\s*```(?:mermaid)?\s*/i, "").replace(/```\s*$/, "").trim() : null;
   const commands = (tag, max) => {
@@ -552,8 +553,12 @@ async function handleAsk(req, res) {
   const maxBudget = Number(body.maxBudget) > 0 ? Math.min(100, Number(body.maxBudget)) : 0;
   let links = (Array.isArray(body.links) ? body.links : []).map(String).filter((u) => /^https?:\/\/\S+$/i.test(u)).slice(0, 8);
 
+  // A task's sketch board: Claude gets the task's docs, starts in its repository and may propose doc revisions.
+  const boardMeta = body.board ? await readMeta(safeName(body.board)) : {};
+  const tasksApi = boardMeta.task ? tasks() : null;
+  const taskLink = tasksApi ? await tasksApi.boardContext(boardMeta.task) : null;
   // File access is always on: Claude starts in the project folder and can read any directory.
-  let cwd = CLAUDE_CWD;
+  let cwd = taskLink && !body.cwd?.trim() ? taskLink.root : CLAUDE_CWD;
   if (body.cwd?.trim()) {
     cwd = path.resolve(expandHome(body.cwd.trim()));
     if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) return send(res, 400, { error: `Project folder not found: ${cwd}` });
@@ -666,6 +671,7 @@ async function handleAsk(req, res) {
       : prior.find((p) => p.id === selection.followUpOf);
     const canResume = parent?.sessionId && (parent.engine || "claude") === "claude" && path.resolve(parent.cwd || CLAUDE_CWD) === cwd;
     const promptArgs = {
+      taskText: taskLink?.text || "",
       projectAccess: true,
       hasFocus: !!focusB64, focusCount: 1 + extraFocusB64.length, summary, question, scope, earlier, cwd,
       regions: marksB64 ? regions : [], editMode, thread, attachments: attachmentPaths, links, steps,
@@ -800,6 +806,17 @@ async function handleAsk(req, res) {
     }
     const parsed = parseAnswer(result.result || "");
     if (editMode === "off") parsed.edits = [];
+    // On a task's board Claude may propose spec/design revisions; they wait for review in the Tasks view.
+    parsed.taskProposals = [];
+    if (taskLink) {
+      for (const m of (result.result || "").matchAll(/<task-proposal\s+doc="(spec|design)"(?:\s+summary="([^"]*)")?\s*>([\s\S]*?)<\/task-proposal>/gi)) {
+        try {
+          if (await tasksApi.proposeFromBoard(boardMeta.task, m[1].toLowerCase(), m[3].trim(), m[2] || "")) parsed.taskProposals.push(m[1].toLowerCase());
+        } catch (e) {
+          console.warn(`[ask ${id}] could not save the ${m[1]} proposal:`, e.message);
+        }
+      }
+    }
     log.result = result;
     log.engine = result.engine;
     await fsp.writeFile(path.join(dir, "inputs.json"), JSON.stringify({ attachments: attachmentPaths, links, steps }));
@@ -844,6 +861,7 @@ async function withBoardLock(id, work) {
 const revision = (bytes) => '"' + crypto.createHash("sha256").update(bytes).digest("hex") + '"';
 
 let handleTasks = null;
+const tasks = () => (handleTasks ||= createTasks({ runClaude, readBody, send, boards: { dir: BOARDS_DIR, readMeta, writeMeta } }));
 export async function apiHandler(req, res, next) {
   const url = new URL(req.url, "http://localhost");
   if (!url.pathname.startsWith("/api/")) return next?.();
@@ -929,6 +947,7 @@ export async function apiHandler(req, res, next) {
       const id = m[1];
       const file = path.join(BOARDS_DIR, `${id}.excalidraw`);
       if (!fs.existsSync(file)) return send(res, 404, { error: "no such board" });
+      if (req.method === "GET") return send(res, 200, { id, ...(await readMeta(id)) });
       if (req.method === "PATCH") {
         const { title } = JSON.parse(await readBody(req));
         await withBoardLock(id, () => writeMeta(id, { title: String(title || "").trim().slice(0, 120) || id }));
@@ -938,7 +957,7 @@ export async function apiHandler(req, res, next) {
         return await withBoardLock(id, async () => {
           const trash = path.join(DATA_DIR, "trash", `${id}-${Date.now()}`);
           await fsp.mkdir(trash, { recursive: true });
-          for (const ext of [".excalidraw", ".meta.json", ".png"]) {
+          for (const ext of [".excalidraw", ".meta.json", ".png", ".full.png"]) {
             const f = path.join(BOARDS_DIR, id + ext);
             if (fs.existsSync(f)) await fsp.rename(f, path.join(trash, id + ext));
           }
@@ -947,7 +966,8 @@ export async function apiHandler(req, res, next) {
       }
     }
     if (url.pathname === "/api/board/thumb") {
-      const file = path.join(BOARDS_DIR, `${safeName(url.searchParams.get("name"))}.png`);
+      // ?size=full is a larger image kept for task boards, which Claude reads in the Tasks view's runs.
+      const file = path.join(BOARDS_DIR, `${safeName(url.searchParams.get("name"))}${url.searchParams.get("size") === "full" ? ".full" : ""}.png`);
       if (req.method === "GET") {
         if (!fs.existsSync(file)) return send(res, 404, { error: "no thumbnail" });
         res.writeHead(200, { "content-type": "image/png", "cache-control": "no-cache" });
@@ -972,7 +992,7 @@ export async function apiHandler(req, res, next) {
 
     if (url.pathname === "/api/ask" && req.method === "POST") return await handleAsk(req, res);
     if (url.pathname === "/api/tasks" || url.pathname.startsWith("/api/tasks/") || url.pathname.startsWith("/api/fs/")) {
-      return await (handleTasks ||= createTasks({ runClaude, readBody, send }))(req, res, url);
+      return await tasks()(req, res, url);
     }
     send(res, 404, { error: "unknown endpoint" });
   } catch (e) {

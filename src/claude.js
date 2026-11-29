@@ -941,6 +941,7 @@ export async function askClaude(api, {
     const body = JSON.stringify({
         replayId, legacyReplayId, image, focusImage: focusImages[0] || null, extraFocusImages: focusImages.slice(1), marksImage, regions: regionList, summary, question,
         scope: t.scope, prior, cwd, model, effort, editMode, attachments, links, steps, maxBudget,
+        board: new URLSearchParams(location.search).get("board") || null, // a task's board gets the task's docs
         thread: thread ? { messages: thread.messages, sessionId: thread.sessionId || null, engine: thread.engine || null, cwd: thread.cwd || null } : null,
       });
     if (new Blob([body]).size > REQUEST_BYTES) throw new Error("Board images and files exceed the 60 MiB request limit. Select a smaller region or remove an attachment.");
@@ -979,6 +980,9 @@ export async function askClaude(api, {
     }
     clearTimeout(renderTimer);
     if (!data) throw new Error("the connection closed before Claude finished");
+    if (data.taskProposals?.length) {
+      api.setToast({ message: `Claude proposed a revision of the task's ${data.taskProposals.join(" and ")}. Review it in Guided tasks.`, closable: true, duration: 8000 });
+    }
 
     const groupId = rid();
     const modelLabel = shortModel(data.modelUsed || data.model);
