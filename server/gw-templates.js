@@ -64,6 +64,8 @@ status: draft
 
 const str = { type: "string" };
 const strs = { type: "array", items: str };
+// One entry per edit Claude made in a proposed revision, so the user can judge each.
+const CHANGES = { type: "array", items: { type: "object", properties: { where: str, what: str, why: str }, required: ["where", "what", "why"] } };
 
 export const SPEC_REVIEW_SCHEMA = {
   type: "object",
@@ -78,8 +80,10 @@ export const SPEC_REVIEW_SCHEMA = {
     },
     gaps: strs,
     summary: str,
+    revised: str,
+    changes: CHANGES,
   },
-  required: ["acs", "gaps", "summary"],
+  required: ["acs", "gaps", "summary", "revised", "changes"],
 };
 
 export const DESIGN_CHECK_SCHEMA = {
@@ -88,8 +92,16 @@ export const DESIGN_CHECK_SCHEMA = {
     complete: { type: "boolean" },
     issues: { type: "array", items: { type: "object", properties: { item: str, issue: str }, required: ["item", "issue"] } },
     summary: str,
+    revised: str,
+    changes: CHANGES,
   },
-  required: ["complete", "issues", "summary"],
+  required: ["complete", "issues", "summary", "revised", "changes"],
+};
+
+export const DESIGN_DRAFT_SCHEMA = {
+  type: "object",
+  properties: { summary: str, revised: str, changes: CHANGES },
+  required: ["summary", "revised", "changes"],
 };
 
 export const PLAN_SCHEMA = {
@@ -143,7 +155,8 @@ export const REVIEW_SCHEMA = {
 };
 
 const RULES_READONLY = `You are working inside a guided workflow. The user owns the problem and the design; you reason on them.
-You have read-only tools. Do not try to edit anything. Cite code as path:line.`;
+You have read-only tools. Do not try to edit anything. Cite code as path:line.
+Ignore code-reviews/ (other tasks' review worktrees) and .claude/ (workflow state): they are not the code under change.`;
 
 export const specReviewPrompt = ({ spec, root }) => `${RULES_READONLY}
 
@@ -155,6 +168,13 @@ If it is vague, give a better wording in "rewording" (keep the user's intent).
 "gaps": things the problem implies that no AC covers, and missing non-goals or constraints. Keep each one line.
 "summary": two lines at most.
 
+Then propose a revision the user will review as a diff and accept or revert change by change:
+- "revised": the whole spec as Markdown WITHOUT the front matter (start at the "# " title). Keep the user's wording wherever
+  it is already clear. Rewrite vague ACs as Given/when/then; add ACs for the gaps you found; fill every remaining
+  <placeholder> (problem, non-goals, constraints) from the title, the problem and what you learn in the code.
+  Keep existing AC ids; new ones take the next number. Still no solution: say what must be true, not how.
+- "changes": one entry per edit: where (section or AC id), what you changed, and why. Empty if nothing needs changing.
+
 === 01-spec.md ===
 ${spec}`;
 
@@ -164,11 +184,46 @@ Stage 2 of 5: completeness check of the USER's design. Do not critique the appro
 Check only: every D-n is a concrete choice (a place, mechanism or pattern), not a goal; Code practice says how tests are run;
 Files I expect to change is filled, or the user said "you find them". List each gap as {item, issue}.
 
+Then propose a revision the user will review as a diff and accept or revert change by change:
+- "revised": the whole design as Markdown WITHOUT the front matter. Keep every line the user wrote unless it is a gap;
+  fill ONLY the gaps (e.g. turn a goal into a concrete choice at path:line, add the test command from the repo, list files).
+  Do not change their approach.
+- "changes": one entry per edit: where, what, why. Empty if the design is complete.
+
 === 01-spec.md ===
 ${spec}
 
 === 02-design.md ===
 ${design}`;
+
+export const designDraftPrompt = ({ spec, design, sketches, root }) => `${RULES_READONLY}
+
+Stage 2 of 5, drafted by you: the user asked you to write the design from your own reading of the spec and the code at ${root}.
+They will review it as a diff and accept or revert each change, so make every choice explicit and easy to judge.
+Read the code the spec touches first. Follow the repository's own conventions.
+
+Fill the design template:
+- Hypothesis: why the problem happens or what the solution hinges on, with evidence (path:line).
+- Approach: the mechanism, in a short paragraph.
+- Design choices D-1, D-2, ...: each a concrete choice (a place, a mechanism or a pattern) at path:line, with one clause of why.
+  Prefer the smallest change that meets every AC. Name the alternative you rejected when it is a close call.
+- Code practice: Follow / Avoid from the repo's conventions; Tests: where tests go and the exact command.
+- Files I expect to change: repo-relative paths with why.
+- Open doubts: what you could not settle from the code.
+Anything the user already wrote (not template placeholders) is THEIR decision: keep it and build around it.
+
+- "revised": the whole design as Markdown WITHOUT the front matter (start at "# Design: ...").
+- "changes": one entry per section or D-n you wrote or changed: where, what, why.
+- "summary": two lines at most.
+
+=== 01-spec.md ===
+${spec}
+
+=== 02-design.md (current) ===
+${design}
+${sketches ? `
+=== the user's code sketches ===
+${sketches}` : ""}`;
 
 export const planPrompt = ({ spec, design, sketches, previous, decisions }) => `${RULES_READONLY}
 

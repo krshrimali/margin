@@ -15,7 +15,7 @@ const STAGES = [
 ];
 const MODELS = ["", "opus", "sonnet", "haiku", "fable"];
 const EFFORTS = ["", "low", "medium", "high", "xhigh", "max"];
-const RUN_LABEL = { "spec-review": "Reviewing the spec", "design-check": "Checking the design", plan: "Planning", build: "Building", fix: "Fixing review comments", review: "Preparing the review" };
+const RUN_LABEL = { "spec-review": "Revising the spec", "design-check": "Checking the design", "design-draft": "Drafting the design", plan: "Planning", build: "Building", fix: "Fixing review comments", review: "Preparing the review" };
 
 async function api(url, opts = {}) {
   const r = await fetch(url, {
@@ -131,6 +131,18 @@ export default function Tasks() {
       setBusy(false);
     }
   };
+  // Open Claude's revision for review as soon as a run delivers a new one.
+  const seenProposal = useRef(null);
+  useEffect(() => {
+    if (!task) return;
+    const stamps = Object.fromEntries(Object.entries(task.proposals || {}).map(([k, p]) => [k, p.at || 0]));
+    const prev = seenProposal.current;
+    seenProposal.current = { slug: task.slug, stamps };
+    if (!prev || prev.slug !== task.slug) return;
+    const fresh = Object.keys(stamps).find((k) => stamps[k] && stamps[k] !== prev.stamps[k]);
+    if (fresh) setView({ kind: "proposal", doc: fresh, at: stamps[fresh] });
+  }, [task]);
+
   const startRun = (kind) => act("run", { kind, model, effort }).then((d) => { setRun(d.run); setLog(d.run.log); setLogOpen(true); }).catch(() => {});
   const decide = (id, decision, note) => act("decide", { id, decision, note }).catch(() => {});
 
@@ -173,7 +185,7 @@ export default function Tasks() {
         {slug && <a className="gw-btn" href={`/?board=task-${slug}`} onClick={() => LS.set(`whiteboard.cwd.task-${slug}`, root)} title="Sketch your hypothesis by hand on this task's whiteboard">✎ Sketch board</a>}
       </header>
 
-      {creating && <NewTask project={project} onClose={() => setCreating(false)} onCreated={(sl) => { setCreating(false); setSlug(sl); loadList(); }} />}
+      {creating && <NewTask project={project} model={model} effort={effort} onClose={() => setCreating(false)} onCreated={(sl) => { setCreating(false); setSlug(sl); loadList(); }} />}
       {error && <div className="gw-banner" onClick={() => setError("")}>{error} <span>✕</span></div>}
 
       {!task ? (
@@ -185,7 +197,7 @@ export default function Tasks() {
             <div className="gw-lanes">
               <SpecLane task={task} sel={sel} setSel={setSel} setView={setView} startRun={startRun} act={act} run={run} />
               <DesignLane task={task} sel={sel} setSel={setSel} setView={setView} startRun={startRun} act={act} run={run} project={project} />
-              <PlanLane task={task} sel={sel} setSel={setSel} startRun={startRun} run={run} />
+              <PlanLane task={task} sel={sel} setSel={setSel} startRun={startRun} run={run} act={act} />
               <BuildLane task={task} sel={sel} setSel={setSel} setView={setView} startRun={startRun} act={act} run={run} />
               <ReviewLane task={task} sel={sel} setSel={setSel} setView={setView} startRun={startRun} act={act} run={run} />
             </div>
@@ -201,13 +213,16 @@ export default function Tasks() {
   );
 }
 
-function NewTask({ project, onClose, onCreated }) {
+function NewTask({ project, model, effort, onClose, onCreated }) {
   const [title, setTitle] = useState("");
   const [problem, setProblem] = useState("");
+  const [draft, setDraft] = useState(() => LS.get("gw.draftSpec", true));
   const [err, setErr] = useState("");
   const create = async () => {
     try {
       const d = await api("/api/tasks", { method: "POST", body: { project, title, problem } });
+      LS.set("gw.draftSpec", draft);
+      if (draft) await api(`/api/tasks/${d.slug}/run`, { method: "POST", body: { project, kind: "spec-review", model, effort } });
       onCreated(d.slug);
     } catch (e) {
       setErr(e.message);
@@ -221,6 +236,7 @@ function NewTask({ project, onClose, onCreated }) {
         <input autoFocus value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Cursor jumps to column 0 when soft-wrap toggles" />
         <label>Problem (optional, you can write it in the spec)</label>
         <textarea rows={4} value={problem} onChange={(e) => setProblem(e.target.value)} />
+        <label className="gw-check"><input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} /> Let Claude draft the acceptance criteria, non-goals and constraints. You review its draft as a diff.</label>
         {err && <p className="gw-error">{err}</p>}
         <div className="gw-row end">
           <button className="gw-btn" onClick={onClose}>Cancel</button>
@@ -269,20 +285,39 @@ const Card = ({ id, sel, onClick, tone, children, className = "" }) => (
   <button className={`gw-card ${sel ? "sel" : ""} ${tone ? `edge-${tone}` : ""} ${className}`} onClick={onClick} data-id={id}>{children}</button>
 );
 
+const PROPOSAL_LABEL = { "spec-review": "Claude's revision", "design-check": "Claude filled the gaps", "design-draft": "Claude's design", terminal: "Proposed from the terminal" };
+function ProposalCard({ task, doc, setView, act }) {
+  const p = task.proposals?.[doc];
+  if (!p) return null;
+  return (
+    <Card id={`proposal-${doc}`} tone="accent" className="proposal" onClick={() => setView({ kind: "proposal", doc, at: p.at })}>
+      <div className="gw-card-top"><b>{PROPOSAL_LABEL[p.kind] || "Proposal"}</b><Chip tone="accent">{p.changes.length ? `${p.changes.length} change${p.changes.length === 1 ? "" : "s"}` : "review"}</Chip>{p.stale && <Chip tone="warn" title="You edited the doc after Claude proposed this">stale</Chip>}</div>
+      {p.summary && <div className="gw-card-text">{p.summary}</div>}
+      <div className="gw-row" onClick={(e) => e.stopPropagation()}>
+        <button className="gw-btn primary" onClick={() => setView({ kind: "proposal", doc, at: p.at })}>Review diff</button>
+        <button className="gw-btn" onClick={() => act("proposal", { doc, action: "accept" }).catch(() => {})} title="Take every change as proposed">Accept all</button>
+        <button className="gw-btn ghost" onClick={() => act("proposal", { doc, action: "discard" }).catch(() => {})}>Discard</button>
+      </div>
+    </Card>
+  );
+}
+
 function SpecLane({ task, sel, setSel, setView, startRun, act, run }) {
   const { derived: d, state: s } = task;
-  const review = s.spec?.review;
+  const review = d.specReviewFresh ? s.spec.review : null;
   const verdict = (id) => review?.acs?.find((a) => a.id === id);
+  const empty = !d.acs.length || /<[^>\n]+>/.test(task.spec);
   return (
     <Lane id="spec" title="1 · Spec" sub={d.specStatus === "ready" ? <Chip tone="good">ready</Chip> : <Chip tone="warn">draft</Chip>}
       actions={<>
         <button className="gw-btn" onClick={() => setView({ kind: "doc", name: "spec" })}>Edit spec</button>
-        <button className="gw-btn" disabled={!!run} onClick={() => startRun("spec-review")}>Review ACs</button>
+        <button className="gw-btn" disabled={!!run} onClick={() => startRun("spec-review")} title="Claude checks every AC against the code and proposes a revised spec you review as a diff">{run?.kind === "spec-review" ? "Revising…" : empty ? "✦ Draft with Claude" : "✦ Review & revise"}</button>
         {d.specStatus === "ready"
           ? <button className="gw-btn ghost" onClick={() => act("status", { doc: "spec", status: "draft" })}>Reopen</button>
           : <button className="gw-btn primary" onClick={() => act("status", { doc: "spec", status: "ready" })}>Mark ready</button>}
       </>}>
-      {!d.acs.length && <p className="gw-hint">No acceptance criteria yet. Edit the spec and add lines like <code>- **AC-1:** Given…, when…, then…</code></p>}
+      <ProposalCard task={task} doc="spec" setView={setView} act={act} />
+      {!d.acs.length && <p className="gw-hint">No acceptance criteria yet. Write lines like <code>- **AC-1:** Given…, when…, then…</code>, or let Claude draft them from your problem.</p>}
       {d.acs.map((a) => {
         const v = verdict(a.id);
         return (
@@ -302,16 +337,18 @@ function SpecLane({ task, sel, setSel, setView, startRun, act, run }) {
 function DesignLane({ task, sel, setSel, setView, startRun, act, run }) {
   const { derived: d, state: s } = task;
   const [name, setName] = useState("");
-  const check = s.design?.check;
+  const check = d.designCheckFresh ? s.design.check : null;
   return (
     <Lane id="design" title="2 · Design" sub={d.designStatus === "ready" ? <Chip tone="good">ready</Chip> : <Chip tone="warn">draft</Chip>}
       actions={<>
         <button className="gw-btn" onClick={() => setView({ kind: "doc", name: "design" })}>Edit design</button>
-        <button className="gw-btn" disabled={!!run} onClick={() => startRun("design-check")}>Check</button>
+        <button className="gw-btn" disabled={!!run || d.specStatus !== "ready"} title={d.specStatus !== "ready" ? "Mark the spec ready first" : "Claude writes the design from its own reading of the code, keeping anything you wrote. You review it as a diff."} onClick={() => startRun("design-draft")}>{run?.kind === "design-draft" ? "Drafting…" : "✦ Draft with Claude"}</button>
+        <button className="gw-btn" disabled={!!run} title="Completeness check; Claude proposes text for the gaps only" onClick={() => startRun("design-check")}>Check gaps</button>
         {d.designStatus === "ready"
           ? <button className="gw-btn ghost" onClick={() => act("status", { doc: "design", status: "draft" })}>Reopen</button>
           : <button className="gw-btn primary" disabled={d.specStatus !== "ready"} title={d.specStatus !== "ready" ? "Mark the spec ready first" : ""} onClick={() => act("status", { doc: "design", status: "ready" })}>Mark ready</button>}
       </>}>
+      <ProposalCard task={task} doc="design" setView={setView} act={act} />
       {d.ds.map((x) => (
         <Card key={x.id} id={x.id} sel={sel?.id === x.id} onClick={() => setSel({ kind: "d", id: x.id })}>
           <div className="gw-card-top"><b>{x.id}</b></div>
@@ -342,15 +379,17 @@ function DesignLane({ task, sel, setSel, setView, startRun, act, run }) {
   );
 }
 
-function PlanLane({ task, sel, setSel, startRun, run }) {
+function PlanLane({ task, sel, setSel, startRun, run, act }) {
   const { derived: d, state: s } = task;
   const p = s.plan;
   const dec = (id) => s.decisions[id]?.decision || "pending";
   const ready = d.specStatus === "ready" && d.designStatus === "ready";
+  const pending = p?.tasks.filter((t) => dec(t.id) === "pending").length || 0;
   return (
     <Lane id="plan" title="3 · Plan" sub={p ? <span className="gw-sub">rev {p.revision}</span> : null}
       actions={<>
         {!p && <button className="gw-btn primary" disabled={!ready || !!run} title={ready ? "" : "Mark the spec and design ready first"} onClick={() => startRun("plan")}>Generate plan</button>}
+        {pending > 0 && <button className="gw-btn" disabled={!!run} title="Approve every task you haven't decided. Concerns still need your accept or dismiss." onClick={() => act("decide-all").catch(() => {})}>Approve {pending} pending</button>}
         {p && <button className={`gw-btn ${d.canRevise ? "primary" : ""}`} disabled={!!run || !d.canRevise} title={d.canRevise ? "" : "Reject, modify or accept an item first"} onClick={() => startRun("plan")}>Revise plan</button>}
       </>}>
       {!p && <p className="gw-hint">Claude reads your spec, design and sketches, maps them onto the code and proposes tasks. Nothing is built until you approve every one.</p>}
@@ -514,7 +553,7 @@ function Inspector({ task, sel, setSel, decide, busy, setView }) {
     <div className="gw-inspector">
       <div className="gw-insp-head"><b>{item.id}</b>{close}</div>
       {sel.kind === "ac" && (() => {
-        const v = s.spec?.review?.acs?.find((a) => a.id === item.id);
+        const v = (task.derived.specReviewFresh ? s.spec.review.acs : null)?.find((a) => a.id === item.id);
         return <>
           <p>{item.text}</p>
           {v && <div className="gw-note ink"><div><b>{v.testable ? "Testable" : "Not testable yet"}:</b> {v.note}</div><div><b>Test:</b> {v.test}</div>{v.rewording && <div><b>Suggested wording:</b> {v.rewording}</div>}</div>}
@@ -578,6 +617,11 @@ function EditorPane({ project, slug, task, view, setView, act, setError }) {
     (async () => {
       try {
         if (kind === "doc") setDoc({ content: view.name === "spec" ? task.spec : task.design });
+        else if (kind === "proposal") {
+          const p = task.proposals?.[view.doc];
+          if (p) { draft.current = p.content; setDoc({ before: view.doc === "spec" ? task.spec : task.design, after: p.content, path: `x.md` }); }
+          else setDoc({ gone: true });
+        }
         else if (kind === "sketch") {
           const d = view.fresh ? { content: "" } : await api(`/api/fs/read?${qs({ project, slug, where: "sketch", path: view.path })}`);
           if (!off) setDoc({ content: d.content });
@@ -617,6 +661,12 @@ function EditorPane({ project, slug, task, view, setView, act, setError }) {
       setError(e.message);
     }
   };
+  const resolveProposal = async (action) => {
+    try {
+      await act("proposal", { doc: view.doc, action, ...(action === "accept" ? { content: draft.current } : {}) });
+      setView(action === "accept" ? { kind: "doc", name: view.doc, at: Date.now() } : null);
+    } catch {}
+  };
   const pin = async () => {
     if (!selection) return;
     const ext = view.path.split(".").pop();
@@ -651,7 +701,9 @@ function EditorPane({ project, slug, task, view, setView, act, setError }) {
       </div>
     );
   }
-  const title = kind === "doc" ? (view.name === "spec" ? "01-spec.md" : "02-design.md")
+  const proposal = kind === "proposal" ? task.proposals?.[view.doc] : null;
+  const title = kind === "proposal" ? `${view.doc === "spec" ? "01-spec.md" : "02-design.md"} · ${PROPOSAL_LABEL[proposal?.kind] || "proposal"}`
+    : kind === "doc" ? (view.name === "spec" ? "01-spec.md" : "02-design.md")
     : kind === "sketch" ? `sketches/${view.path}`
       : kind === "browse" ? (view.where === "worktree" ? "Worktree files" : "Repository files")
         : kind === "file" ? view.path
@@ -665,6 +717,10 @@ function EditorPane({ project, slug, task, view, setView, act, setError }) {
         {dirty && <Chip tone="warn">unsaved</Chip>}
         <div className="gw-spacer" />
         {writable && <button className="gw-btn" disabled={!dirty} onClick={() => save()}>Save</button>}
+        {kind === "proposal" && proposal && <>
+          <button className="gw-btn ghost" onClick={() => resolveProposal("discard")}>Discard</button>
+          <button className="gw-btn primary" onClick={() => resolveProposal("accept")} title="Write the right side, with any chunks you reverted or edited, into your doc">{dirty ? "Accept edited" : "Accept"}</button>
+        </>}
         {kind === "file" && view.where === "main" && <button className="gw-btn" disabled={!selection} title="Add the selected lines to your design as pinned code" onClick={pin}>📌 Pin {selection ? `L${selection.from}–${selection.to}` : "lines"}</button>}
         <button className="gw-x" onClick={() => setView(null)}>✕</button>
       </div>
@@ -691,6 +747,19 @@ function EditorPane({ project, slug, task, view, setView, act, setError }) {
         <CodeEditor docKey={title} value={doc.content} file={kind === "doc" ? "x.md" : view.path} readOnly={!writable}
           onChange={(t) => { draft.current = t; setDirty(true); }} onSave={save} onSelection={setSelection} />
       )}
+      {kind === "proposal" && doc && (doc.gone || !proposal ? <p className="gw-hint pad">This proposal was accepted or discarded.</p> : (
+        <>
+          <div className="gw-changes">
+            <div className="gw-changes-head">
+              <span>Your doc on the left, Claude's version on the right. Press <b>↶</b> on a change to reject it, or edit the right side; then accept.</span>
+              {proposal.stale && <Chip tone="warn">You edited the doc after this was proposed. The left side shows your current text.</Chip>}
+            </div>
+            {proposal.changes.map((c, i) => <div key={i} className="gw-change"><b>{c.where}</b> {c.what} <span className="gw-muted">— {c.why}</span></div>)}
+          </div>
+          <DiffEditor docKey={`proposal|${view.doc}|${proposal.at}`} before={doc.before} after={doc.after} file="x.md" editable revert
+            onChange={(t) => { draft.current = t; setDirty(true); }} />
+        </>
+      ))}
       {kind === "diff" && doc && (
         <>
           <DiffEditor docKey={`${view.task}|${doc.path}`} before={doc.before} after={doc.after} file={doc.path} editable={doc.editable}
@@ -702,7 +771,7 @@ function EditorPane({ project, slug, task, view, setView, act, setError }) {
           </div>
         </>
       )}
-      {(kind === "diff" || kind === "file" || kind === "doc" || kind === "sketch") && !doc && <p className="gw-hint pad">Loading…</p>}
+      {(kind === "diff" || kind === "file" || kind === "doc" || kind === "sketch" || kind === "proposal") && !doc && <p className="gw-hint pad">Loading…</p>}
     </div>
   );
 }

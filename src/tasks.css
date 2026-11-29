@@ -153,3 +153,14 @@
 .gw-dialog { width: min(520px, 92vw); background: var(--gw-panel); border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 6px; box-shadow: 0 10px 40px rgba(0,0,0,.25); }
 .gw-dialog h2 { margin: 0 0 4px; font-size: 17px; }
 .gw-hint.clamp { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; flex-shrink: 0; }
+
+/* Claude's proposed revisions */
+.gw-muted { color: var(--gw-muted); }
+.gw-check { display: flex; gap: 8px; align-items: flex-start; font-size: 12px; color: var(--gw-fg) !important; margin-top: 10px !important; }
+.gw-check input { margin-top: 2px; }
+.gw-card.proposal .gw-row { margin-top: 4px; flex-wrap: wrap; }
+.gw-changes { max-height: 34%; overflow: auto; padding: 8px 10px; border-bottom: 1px solid var(--gw-border); font-size: 12px; display: flex; flex-direction: column; gap: 4px; background: var(--gw-accent-bg); }
+.gw-changes-head { display: flex; flex-direction: column; gap: 4px; color: var(--gw-muted); }
+.gw-change b { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; margin-right: 4px; }
+.gw-revert { border: 1px solid var(--gw-border); background: var(--gw-panel); color: var(--gw-fg); border-radius: 4px; cursor: pointer; font-size: 12px; line-height: 1; padding: 2px 4px; }
+.gw-revert:hover { background: var(--gw-bad-bg); color: var(--gw-bad); }

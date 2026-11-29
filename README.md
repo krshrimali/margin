@@ -18,16 +18,21 @@ view has a status strip (what stage you're in and what is waiting on you), five 
 an activity log at the bottom.
 
 1. **Spec.** Write the problem and acceptance criteria (`- **AC-1:** Given…, when…, then…`) in the editor.
-   *Review ACs* has Claude mark each one testable or vague, with the test that would prove it and a better
-   wording. You mark the spec ready.
+   You can also write only a title and a problem. *✦ Draft with Claude* / *✦ Review & revise* has Claude mark
+   each AC testable or vague and propose a revised spec: vague ACs rewritten, missing ACs, non-goals and
+   constraints filled in from the code, and anything only you can decide marked `[decision needed]`. The
+   revision opens as a diff (your doc left, Claude's right) with the reason for each change; press ↶ on a
+   change to reject it, edit the right side, then *Accept*. Nothing reaches your spec until you do. You mark
+   the spec ready.
 2. **Design.** Your hypothesis, design choices (`- **D-1:** …`), code practice and the files you expect to touch.
    Add **code sketches** (types, signatures) in the editor, **browse the repo** and 📌 pin lines into the design,
    or **open a worktree** and write real code before the build. *✎ Sketch board* opens this task's whiteboard
-   (with the repo as its project folder) for drawing it by hand. *Check* looks only for gaps; it never rewrites
-   your design.
+   (with the repo as its project folder) for drawing it by hand. *✦ Draft with Claude* writes the whole design
+   from its own reading of the code (keeping anything you wrote), and *Check gaps* fills only the gaps. Both
+   come back as the same reviewable diff.
 3. **Plan.** Claude maps every design choice onto the code (`path:line`), lists concerns with evidence, risks, and
    small tasks tied to ACs, each with its files and proof. Decide every card: tasks *Approve / Modify / Reject*,
-   concerns *Accept / Keep my design / Modify* (with a note). *Revise plan* changes only what you rejected,
+   concerns *Accept / Keep my design / Modify* (with a note). *Approve N pending* approves every undecided task at once. *Revise plan* changes only what you rejected,
    modified or accepted; approved items stay exactly as they were.
 4. **Build.** Enabled only when every item is decided. Claude builds one task at a time in
    `code-reviews/<task>/` (a git worktree; nothing is committed). A PreToolUse hook (`server/gw-gate.mjs`) refuses
@@ -37,7 +42,7 @@ an activity log at the bottom.
    checklist and a PR draft. Select lines in a diff and comment, then *Fix comments* has Claude address them in the
    worktree. vaayu's `:worktrees` shows the same worktree.
 
-Everything lives in `<repo>/.claude/work/<task>/` (`state.json` plus `01-spec.md`, `02-design.md`, `sketches/`,
+Everything lives in `<repo>/.claude/work/<task>/` (`state.json` plus `01-spec.md`, `02-design.md`, Claude's `*.proposed.md` revisions, `sketches/`,
 `03-plan.md`, `decisions.md`, `build-log.md`), and both `.claude/work/` and `code-reviews/` are added to
 `.git/info/exclude`. The view updates live when those files change, so the terminal `/gw-*` skills from
 [guided-agent-workflow](https://github.com/krshrimali/guided-agent-workflow) work on the same task. Hand edits to

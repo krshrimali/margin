@@ -17,7 +17,9 @@
 //   POST /api/tasks/<slug>/decide             {project, id, decision, note}
 //   POST /api/tasks/<slug>/worktree           {project}
 //   POST /api/tasks/<slug>/comments           {project, file, line, code, text} | {project, id, status}
-//   POST /api/tasks/<slug>/run                {project, kind: spec-review|design-check|plan|build|fix|review, model?, effort?}
+//   POST /api/tasks/<slug>/run                {project, kind: spec-review|design-check|design-draft|plan|build|fix|review, model?, effort?}
+//   POST /api/tasks/<slug>/proposal           {project, doc: spec|design, action: accept|discard, content?}  Claude's revision
+//   POST /api/tasks/<slug>/decide-all         {project}  approve every pending task
 //   POST /api/tasks/<slug>/cancel             {project}
 //   GET  /api/tasks/<slug>/diff?project=&task=          files changed (whole task, or one T-n)
 //   GET  /api/tasks/<slug>/diff/file?project=&path=&task=   {before, after}
@@ -217,7 +219,7 @@ async function renderMd(P, slug, s) {
 }
 
 // ------------------------------------------------------------------ derived --
-function derive(s, spec, design) {
+function derive(s, spec, design, proposals = {}) {
   const specStatus = statusOf(spec), designStatus = statusOf(design);
   const acs = items(spec, "AC"), ds = items(design, "D");
   const tasks = s.plan?.tasks || [], concerns = s.plan?.concerns || [];
@@ -240,8 +242,8 @@ function derive(s, spec, design) {
   const done = tasks.filter((t) => s.build.tasks[t.id]?.status === "done").length;
 
   let stage, waiting;
-  if (specStatus !== "ready") { stage = "spec"; waiting = acs.length ? "Review the spec, then mark it ready" : "Write the problem and acceptance criteria"; }
-  else if (designStatus !== "ready") { stage = "design"; waiting = "Write your design, then mark it ready"; }
+  if (specStatus !== "ready") { stage = "spec"; waiting = proposals.spec ? "Review Claude's revision of the spec" : acs.length ? "Review the spec, then mark it ready" : "Write the problem and ACs, or let Claude draft them"; }
+  else if (designStatus !== "ready") { stage = "design"; waiting = proposals.design ? "Review Claude's design" : "Write your design or let Claude draft it, then mark it ready"; }
   else if (!tasks.length) { stage = "plan"; waiting = "Generate the plan"; }
   else if (s.build.status === "done" && done === tasks.length) { stage = "review"; waiting = s.review.pr ? "Read the walkthrough and raise the PR" : "Prepare the review"; }
   else if (devPending.length) { stage = "build"; waiting = `Decide ${devPending.join(", ")}`; }
@@ -251,6 +253,9 @@ function derive(s, spec, design) {
   else { stage = "build"; waiting = done ? `Resume the build (${done}/${tasks.length} done)` : "Start the build"; }
   return {
     specStatus, designStatus, acs, ds, counts, stage, waiting,
+    // Claude's verdicts are about the text it read; once the doc changes they are history.
+    specReviewFresh: !!s.spec?.review && s.spec.review.specHash === hash(spec),
+    designCheckFresh: !!s.design?.check && s.design.check.designHash === hash(design),
     gate: { ok: reasons.length === 0, reasons },
     canRevise: revise.length > 0 || unapplied.length > 0,
     progress: { done, total: tasks.length },
@@ -311,6 +316,27 @@ function describeEvent(ev) {
       const arg = i.file_path || i.path || i.pattern || i.command || i.notebook_path || "";
       out.push(`${b.name} ${String(arg).replace(/\s+/g, " ").slice(0, 160)}`);
     } else if (b.type === "text" && b.text.trim()) out.push(`· ${b.text.trim().replace(/\s+/g, " ").slice(0, 200)}`);
+  }
+  return out;
+}
+
+// Claude's proposed revisions live beside the docs (01-spec.proposed.md), so /gw-spec and /gw-design
+// in the terminal can write and read them too. The change list is kept in state.proposals.
+const DOCS = { spec: "01-spec.md", design: "02-design.md" };
+const proposedName = (doc) => DOCS[doc].replace(/\.md$/, ".proposed.md");
+const FM_RE = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/;
+const withFrontMatter = (from, body) => {
+  const fm = FM_RE.exec(from)?.[0] || "";
+  const rest = String(body || "").replace(FM_RE, "").replace(/^\s+/, "");
+  return fm ? `${fm.replace(/\s*$/, "")}\n\n${rest}` : rest;
+};
+async function readProposals(P, slug, s, docs) {
+  const out = {};
+  for (const doc of Object.keys(DOCS)) {
+    const content = await readText(path.join(taskDir(P, slug), proposedName(doc)));
+    if (!content) continue;
+    const meta = s.proposals?.[doc] || { kind: "terminal", changes: [], summary: "" };
+    out[doc] = { ...meta, content, stale: !!meta.baseHash && meta.baseHash !== hash(docs[doc]) };
   }
   return out;
 }
@@ -474,10 +500,17 @@ export function createTasks({ runClaude, readBody, send }) {
     const { spec, design, sketches } = await readDocs(P, slug);
     if (kind === "spec-review") {
       const { out } = await claude(P, slug, run, { prompt: T.specReviewPrompt({ spec, root: P.root }), schema: T.SPEC_REVIEW_SCHEMA, cwd: P.root, args: readOnly([P.root]) });
-      await mutate(P, slug, (st) => { st.spec = { ...st.spec, review: { ...out, at: Date.now(), specHash: hash(spec) } }; });
+      const { revised, changes, ...review } = out;
+      await saveProposal(P, slug, "spec", spec, out, kind);
+      await mutate(P, slug, (st) => { st.spec = { ...st.spec, review: { ...review, at: Date.now(), specHash: hash(spec) } }; });
     } else if (kind === "design-check") {
       const { out } = await claude(P, slug, run, { prompt: T.designCheckPrompt({ spec, design }), schema: T.DESIGN_CHECK_SCHEMA, cwd: P.root, args: readOnly([P.root]) });
-      await mutate(P, slug, (st) => { st.design = { ...st.design, check: { ...out, at: Date.now(), designHash: hash(design) } }; });
+      const { revised, changes, ...check } = out;
+      await saveProposal(P, slug, "design", design, out, kind);
+      await mutate(P, slug, (st) => { st.design = { ...st.design, check: { ...check, at: Date.now(), designHash: hash(design) } }; });
+    } else if (kind === "design-draft") {
+      const { out } = await claude(P, slug, run, { prompt: T.designDraftPrompt({ spec, design, sketches, root: P.root }), schema: T.DESIGN_DRAFT_SCHEMA, cwd: P.root, args: readOnly([P.root]) });
+      await saveProposal(P, slug, "design", design, out, kind);
     } else if (kind === "plan") {
       const d = derive(s, spec, design);
       if (d.specStatus !== "ready" || d.designStatus !== "ready") throw http(409, "Mark the spec and the design ready first.");
@@ -518,6 +551,21 @@ export function createTasks({ runClaude, readBody, send }) {
       const { out } = await claude(P, slug, run, { prompt: T.reviewPrompt({ spec, plan: s.plan, log, diffstat }), schema: T.REVIEW_SCHEMA, cwd: wt, args: readOnly([wt]) });
       await mutate(P, slug, (st) => { st.review = { ...st.review, steps: out.steps, acTable: out.acTable, pr: out.pr, at: Date.now() }; });
     } else throw http(400, `Unknown run "${kind}".`);
+  }
+
+  // Writes Claude's revision as <doc>.proposed.md, or clears it when Claude changed nothing.
+  async function saveProposal(P, slug, doc, current, out, kind) {
+    const f = path.join(taskDir(P, slug), proposedName(doc));
+    const content = withFrontMatter(current, out.revised);
+    const flat = (x) => x.replace(/\s+/g, " ").trim();
+    const same = !out.revised?.trim() || flat(content) === flat(current);
+    if (same) await fsp.rm(f, { force: true });
+    else await fsp.writeFile(f, content);
+    await mutate(P, slug, (st) => {
+      st.proposals ||= {};
+      if (same) delete st.proposals[doc];
+      else st.proposals[doc] = { kind, changes: out.changes || [], summary: out.summary || "", baseHash: hash(current), at: Date.now() };
+    });
   }
 
   function mergePlan(st, out) {
@@ -572,7 +620,8 @@ export function createTasks({ runClaude, readBody, send }) {
     await absorbMd(P, slug).catch(() => {});
     const s = await readState(P, slug);
     const docs = await readDocs(P, slug);
-    return { slug, root: P.root, state: s, spec: docs.spec, design: docs.design, sketches: docs.sketchNames, derived: derive(s, docs.spec, docs.design), run: runInfo(P, slug) };
+    const proposals = await readProposals(P, slug, s, docs);
+    return { slug, root: P.root, state: s, spec: docs.spec, design: docs.design, sketches: docs.sketchNames, proposals, derived: derive(s, docs.spec, docs.design, proposals), run: runInfo(P, slug) };
   }
 
   async function diffRange(P, slug, taskId) {
@@ -704,6 +753,31 @@ export function createTasks({ runClaude, readBody, send }) {
       });
       return done();
     }
+    if (action === "proposal" && req.method === "POST") {
+      if (!DOCS[body.doc] || !["accept", "discard"].includes(body.action)) throw http(400, "proposal needs doc spec|design and action accept|discard");
+      const dir = taskDir(P, slug);
+      const pf = path.join(dir, proposedName(body.doc));
+      if (!fs.existsSync(pf)) throw http(404, "No proposal to act on.");
+      if (body.action === "accept") {
+        // The user may have reverted chunks or edited the proposal; their text wins. The doc keeps its own front matter.
+        const df = path.join(dir, DOCS[body.doc]);
+        const content = body.content != null ? String(body.content) : await readText(pf);
+        await fsp.writeFile(df, withFrontMatter(await readText(df), content));
+      }
+      await fsp.rm(pf, { force: true });
+      await mutate(P, slug, (st) => {
+        const p = st.proposals?.[body.doc];
+        st.history = [...(st.history || []), { doc: body.doc, kind: p?.kind || "terminal", action: body.action, changes: p?.changes?.length || 0, at: Date.now() }].slice(-50);
+        if (st.proposals) delete st.proposals[body.doc];
+      });
+      return done();
+    }
+    if (action === "decide-all" && req.method === "POST") {
+      await mutate(P, slug, (st) => {
+        for (const t of st.plan?.tasks || []) if ((st.decisions[t.id]?.decision || "pending") === "pending") st.decisions[t.id] = { decision: "approve", note: "", at: Date.now() };
+      });
+      return done();
+    }
     if (action === "worktree" && req.method === "POST") {
       await ensureWorktree(P, slug);
       return done();
@@ -724,7 +798,7 @@ export function createTasks({ runClaude, readBody, send }) {
       return done();
     }
     if (action === "run" && req.method === "POST") {
-      if (!["spec-review", "design-check", "plan", "build", "fix", "review"].includes(body.kind)) throw http(400, `Unknown run "${body.kind}".`);
+      if (!["spec-review", "design-check", "design-draft", "plan", "build", "fix", "review"].includes(body.kind)) throw http(400, `Unknown run "${body.kind}".`);
       const run = await startRun(P, slug, String(body.kind), { model: body.model || "", effort: body.effort || "" });
       return send(res, 200, { run });
     }

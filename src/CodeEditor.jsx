@@ -74,13 +74,22 @@ export function CodeEditor({ docKey, value, file, readOnly, onChange, onSave, on
   return <div className="gw-cm" ref={host} />;
 }
 
-/** Side-by-side diff: base on the left, change on the right (editable when `editable`). */
-export function DiffEditor({ docKey, before, after, file, editable, onChange, onSave, onSelection }) {
+const revertButton = () => {
+  const b = document.createElement("button");
+  b.className = "gw-revert";
+  b.title = "Reject this change: put my original back";
+  b.textContent = "↶";
+  return b;
+};
+
+/** Side-by-side diff: base on the left, change on the right (editable when `editable`).
+ *  With `revert`, each changed chunk gets a button that puts the left side back into the right. */
+export function DiffEditor({ docKey, before, after, file, editable, revert, onChange, onSave, onSelection }) {
   const host = useRef(null);
   const cbs = useRef({});
   cbs.current = { onChange, onSave, onSelection };
   useEffect(() => {
-    const common = [basicSetup, theme, quietMarkdown, ...langFor(file)];
+    const common = [basicSetup, theme, quietMarkdown, ...langFor(file), ...(/\.md$/i.test(file || "") ? [EditorView.lineWrapping] : [])];
     const mv = new MergeView({
       parent: host.current,
       a: { doc: before ?? "", extensions: [...common, EditorState.readOnly.of(true), EditorView.editable.of(false)] },
@@ -98,6 +107,7 @@ export function DiffEditor({ docKey, before, after, file, editable, onChange, on
       },
       collapseUnchanged: { margin: 3, minSize: 6 },
       gutter: true,
+      ...(revert ? { revertControls: "a-to-b", renderRevertControl: revertButton } : {}),
     });
     return () => mv.destroy();
   }, [docKey, editable]); // eslint-disable-line react-hooks/exhaustive-deps
