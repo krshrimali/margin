@@ -9,12 +9,20 @@
     "start": "vite build && node server/index.js",
     "serve": "node server/index.js",
     "postinstall": "node scripts/patch-excalidraw.mjs",
-    "test": "npm run build && node tests/asks.mjs && node tests/browser.mjs",
+    "test": "npm run build && node tests/asks.mjs && node tests/tasks.mjs && node tests/browser.mjs",
     "test:live": "npm run build && node tests/live.mjs"
   },
   "dependencies": {
+    "@codemirror/lang-javascript": "^6.2.5",
+    "@codemirror/lang-markdown": "^6.5.2",
+    "@codemirror/lang-python": "^6.2.1",
+    "@codemirror/lang-rust": "^6.0.2",
+    "@codemirror/merge": "^6.13.0",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.2",
     "@excalidraw/excalidraw": "^0.18.1",
     "@excalidraw/mermaid-to-excalidraw": "^3.6.0",
+    "codemirror": "^6.0.2",
     "perfect-freehand": "^1.2.3",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"

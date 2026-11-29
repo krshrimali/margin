@@ -1,8 +1,14 @@
-import React from "react";
+import React, { Suspense, lazy } from "react";
 import { createRoot } from "react-dom/client";
-import "./pens.js"; // registers the pen renderer hook before Excalidraw renders
-import App from "./App.jsx";
 import "./styles.css";
 
 window.EXCALIDRAW_ASSET_PATH = "/";
-createRoot(document.getElementById("root")).render(<App />);
+// ?view=tasks opens the guided-workflow Tasks view; anything else is the whiteboard.
+// Loaded lazily: the whiteboard module loads its board as soon as it is imported.
+const tasksView = new URLSearchParams(location.search).get("view") === "tasks";
+const View = tasksView ? lazy(() => import("./Tasks.jsx")) : lazy(() => import("./pens.js").then(() => import("./App.jsx")));
+createRoot(document.getElementById("root")).render(
+  <Suspense fallback={null}>
+    <View />
+  </Suspense>,
+);
