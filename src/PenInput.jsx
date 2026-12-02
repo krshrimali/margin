@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { CaptureUpdateAction, viewportCoordsToSceneCoords } from "@excalidraw/excalidraw";
 import { makeFreedraw, nibPressures, outlinePath, penDescriptor } from "./pens.js";
+import { inTerminal } from "./terminal.js";
 
 
 /**
@@ -118,6 +119,7 @@ export default function PenInput({ api, active, penId, pen, stylusOnly }) {
     };
 
     const onKey = (e) => {
+      if (inTerminal(e)) return; // keys typed in the terminal are the shell's
       if (e.code === "Space") st.space = e.type === "keydown";
     };
 

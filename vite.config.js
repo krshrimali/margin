@@ -1,12 +1,14 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { apiHandler } from "./server/api.js";
+import { attachTerminal } from "./server/terminal.js";
 
 // In dev, the API runs inside the Vite server process: `npm run dev` is all you need.
 const api = () => ({
   name: "whiteboard-api",
   configureServer(server) {
     server.middlewares.use((req, res, next) => apiHandler(req, res, next));
+    attachTerminal(server.httpServer);
   },
 });
 

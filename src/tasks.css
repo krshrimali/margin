@@ -81,7 +81,7 @@
 .gw-sub { color: var(--gw-muted); font-size: 11px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 140px; }
 .gw-cards { flex: 1; overflow-y: auto; padding: 4px 10px 10px; display: flex; flex-direction: column; gap: 6px; }
 .gw-lane > footer { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--gw-border); }
-.gw-card { text-align: left; border: 1px solid var(--gw-border); background: var(--gw-panel); border-radius: 8px; padding: 7px 9px; cursor: pointer; display: flex; flex-direction: column; gap: 3px; }
+.gw-card { box-sizing: border-box; color: inherit; font: inherit; text-align: left; border: 1px solid var(--gw-border); background: var(--gw-panel); border-radius: 8px; padding: 7px 9px; cursor: pointer; display: flex; flex-direction: column; gap: 3px; }
 .gw-card:hover { background: var(--gw-hover); }
 .gw-card.sel { outline: 2px solid var(--gw-accent); outline-offset: -1px; }
 .gw-card.edge-good { border-left: 3px solid var(--gw-good); }
@@ -169,3 +169,12 @@
 .gw-thumb { border: 1px solid var(--gw-border); border-radius: 8px; background: #fff; padding: 4px; cursor: pointer; display: block; width: 100%; }
 .gw-thumb img { display: block; max-width: 100%; max-height: 160px; margin: 0 auto; object-fit: contain; }
 .gw-left { align-self: flex-start; text-align: left; }
+
+/* task picker (code refs in titles are links) */
+.gw-picker { position: relative; }
+.gw-picker-cur { display: inline-flex; align-items: center; gap: 6px; max-width: 360px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gw-picker-caret { font-size: 10px; opacity: .6; }
+.gw-picker-list { position: absolute; left: 0; top: calc(100% + 4px); z-index: 30; min-width: 260px; max-width: 520px; max-height: 50vh; overflow: auto; padding: 4px; border-radius: 8px; background: var(--gw-panel); box-shadow: 0 6px 20px rgba(0,0,0,.2), 0 0 0 1px var(--gw-border); }
+.gw-picker-opt { padding: 6px 10px; border-radius: 6px; cursor: pointer; }
+.gw-picker-opt:hover, .gw-picker-opt:focus { background: var(--gw-hover); outline: none; }
+.gw-picker-opt.on { background: var(--gw-accent-bg); }

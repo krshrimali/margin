@@ -4,7 +4,8 @@ import { EditorView, basicSetup } from "codemirror";
 import { EditorState, Prec } from "@codemirror/state";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
-import { keymap } from "@codemirror/view";
+import { Decoration, MatchDecorator, ViewPlugin, keymap } from "@codemirror/view";
+import { REF_PATTERN, editorRefBases, openRef } from "./terminal.js";
 import { MergeView } from "@codemirror/merge";
 import { rust } from "@codemirror/lang-rust";
 import { python } from "@codemirror/lang-python";
@@ -38,6 +39,24 @@ const quietMarkdown = Prec.high(syntaxHighlighting(HighlightStyle.define([
   { tag: tags.meta, color: "var(--gw-muted)" },
 ])));
 
+// Code refs (path:line) in the docs: Ctrl+click (⌘+click) opens one with vaayu in a new terminal.
+const refMatcher = new MatchDecorator({
+  regexp: REF_PATTERN,
+  decoration: (m) => (/[\\/]|:\d|#L\d/.test(m[1]) ? Decoration.mark({ class: "cm-ref", attributes: { "data-ref": m[1].replace(/\.+$/, ""), title: "Ctrl+click to open in vaayu" } }) : null),
+});
+const refLinks = [
+  ViewPlugin.define((view) => ({ decorations: refMatcher.createDeco(view), update(u) { this.decorations = refMatcher.updateDeco(u, this.decorations); } }), { decorations: (v) => v.decorations }),
+  EditorView.domEventHandlers({
+    mousedown(e) {
+      const el = (e.ctrlKey || e.metaKey) && e.target.closest?.(".cm-ref");
+      if (!el) return false;
+      e.preventDefault();
+      openRef(el.dataset.ref, editorRefBases.get());
+      return true;
+    },
+  }),
+];
+
 const selectionInfo = (state) => {
   const r = state.selection.main;
   const a = state.doc.lineAt(r.from), b = state.doc.lineAt(r.to);
@@ -59,6 +78,7 @@ export function CodeEditor({ docKey, value, file, readOnly, onChange, onSave, on
           basicSetup,
           theme,
           quietMarkdown,
+          refLinks,
           ...langFor(file),
           EditorView.lineWrapping,
           EditorState.readOnly.of(!!readOnly),
@@ -89,7 +109,7 @@ export function DiffEditor({ docKey, before, after, file, editable, revert, onCh
   const cbs = useRef({});
   cbs.current = { onChange, onSave, onSelection };
   useEffect(() => {
-    const common = [basicSetup, theme, quietMarkdown, ...langFor(file), ...(/\.md$/i.test(file || "") ? [EditorView.lineWrapping] : [])];
+    const common = [basicSetup, theme, quietMarkdown, refLinks, ...langFor(file), ...(/\.md$/i.test(file || "") ? [EditorView.lineWrapping] : [])];
     const mv = new MergeView({
       parent: host.current,
       a: { doc: before ?? "", extensions: [...common, EditorState.readOnly.of(true), EditorView.editable.of(false)] },

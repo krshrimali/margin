@@ -4,6 +4,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CodeEditor, DiffEditor } from "./CodeEditor.jsx";
 import { LS } from "./store.js";
+import { RefBase, RefText } from "./Refs.jsx";
+import { appTheme, editorRefBases, termCwd } from "./terminal.js";
 import "./tasks.css";
 
 const STAGES = [
@@ -57,6 +59,20 @@ export default function Tasks() {
   const [creating, setCreating] = useState(false);
   const [logOpen, setLogOpen] = useState(true);
   const [busy, setBusy] = useState(false);
+
+  // The terminal starts in this repository; code refs are looked up in it, then in the task's worktree.
+  useEffect(() => { termCwd.set(root || project || ""); }, [root, project]);
+  // This view follows the OS light/dark setting, and so does the terminal here.
+  useEffect(() => {
+    const mq = matchMedia("(prefers-color-scheme: dark)");
+    const sync = () => appTheme.set(mq.matches ? "dark" : "light");
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+  const worktree = task?.state?.build?.worktree;
+  const refBases = useMemo(() => [root || project, worktree && `${root || project}/${worktree}`].filter(Boolean), [root, project, worktree]);
+  useEffect(() => { editorRefBases.set(refBases); }, [refBases]);
 
   useEffect(() => {
     const u = new URL(location.href);
@@ -184,7 +200,7 @@ export default function Tasks() {
             <input value={projectInput} onChange={(e) => setProjectInput(e.target.value)} placeholder="C:\Users\you\src\repo" onKeyDown={(e) => e.key === "Enter" && openProject()} autoFocus />
             <button className="gw-btn primary" onClick={openProject}>Open</button>
           </div>
-          {error && <p className="gw-error">{error}</p>}
+          {error && <p className="gw-error"><RefText text={error} /></p>}
           <a className="gw-link" href="/">← Back to the whiteboard</a>
         </div>
       </div>
@@ -193,16 +209,14 @@ export default function Tasks() {
 
   const s = task?.state, d = task?.derived;
   return (
+    <RefBase.Provider value={refBases}>
     <div className="gw">
       <header className="gw-top">
         <a className="gw-brand" href="/" title="Back to the whiteboard">✦ margin</a>
         <span className="gw-sep">/</span>
         <button className="gw-crumb" title={root} onClick={() => { setProject(""); setRoot(""); }}>{root.split(/[\\/]/).pop() || project}</button>
         <span className="gw-sep">/</span>
-        <select className="gw-select" value={slug} onChange={(e) => setSlug(e.target.value)}>
-          {!tasks.length && <option value="">No tasks yet</option>}
-          {tasks.map((t) => <option key={t.slug} value={t.slug}>{t.title}{t.running ? " ●" : ""}</option>)}
-        </select>
+        <TaskPicker tasks={tasks} slug={slug} setSlug={setSlug} />
         <button className="gw-btn" onClick={() => setCreating(true)}>＋ New task</button>
         <div className="gw-spacer" />
         <label className="gw-mini">Model <select value={model} onChange={(e) => { setModel(e.target.value); LS.set("gw.model", e.target.value); }}>{MODELS.map((m) => <option key={m} value={m}>{m || "Default"}</option>)}</select></label>
@@ -211,7 +225,7 @@ export default function Tasks() {
       </header>
 
       {creating && <NewTask project={project} model={model} effort={effort} onClose={() => setCreating(false)} onCreated={(sl) => { setCreating(false); setSlug(sl); loadList(); }} />}
-      {error && <div className="gw-banner" onClick={() => setError("")}>{error} <span>✕</span></div>}
+      {error && <div className="gw-banner" onClick={() => setError("")}><RefText text={error} /> <span>✕</span></div>}
 
       {!task ? (
         <div className="gw-placeholder">{tasks.length ? "Loading…" : <>No tasks in this repository yet. <button className="gw-btn primary" onClick={() => setCreating(true)}>Create the first task</button></>}</div>
@@ -233,6 +247,41 @@ export default function Tasks() {
           </div>
           <RunLog log={log} run={run} open={logOpen} setOpen={setLogOpen} last={s.lastRun} buildStatus={s.build.status} />
         </>
+      )}
+    </div>
+    </RefBase.Provider>
+  );
+}
+
+// The task switcher: a list rather than a <select>, so code refs in task titles are links.
+function TaskPicker({ tasks, slug, setSlug }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e) => { if (!box.current?.contains(e.target)) setOpen(false); };
+    const esc = (e) => { if (e.key === "Escape") setOpen(false); };
+    window.addEventListener("pointerdown", close, true);
+    window.addEventListener("keydown", esc);
+    return () => { window.removeEventListener("pointerdown", close, true); window.removeEventListener("keydown", esc); };
+  }, [open]);
+  const cur = tasks.find((t) => t.slug === slug);
+  const pick = (s) => { setSlug(s); setOpen(false); };
+  return (
+    <div className="gw-picker" ref={box}>
+      <div role="button" tabIndex={0} aria-haspopup="listbox" aria-expanded={open} className="gw-select gw-picker-cur"
+        onClick={() => tasks.length && setOpen((o) => !o)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " " || e.key === "ArrowDown") { e.preventDefault(); tasks.length && setOpen(true); } }}>
+        {cur ? <><RefText text={cur.title} />{cur.running ? " ●" : ""}</> : tasks.length ? "Pick a task" : "No tasks yet"} <span className="gw-picker-caret">▾</span>
+      </div>
+      {open && (
+        <div className="gw-picker-list" role="listbox">
+          {tasks.map((t) => (
+            <div key={t.slug} role="option" tabIndex={0} aria-selected={t.slug === slug} className={`gw-picker-opt ${t.slug === slug ? "on" : ""}`}
+              onClick={() => pick(t.slug)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(t.slug); } }}>
+              <RefText text={t.title} />{t.running ? " ●" : ""}
+            </div>
+          ))}
+        </div>
       )}
     </div>
   );
@@ -306,8 +355,10 @@ const Lane = ({ id, title, sub, actions, children }) => (
     {actions && <footer>{actions}</footer>}
   </section>
 );
+// A clickable card: a div with a button's role, so it can hold links (code refs) and buttons of its own.
 const Card = ({ id, sel, onClick, tone, children, className = "" }) => (
-  <button className={`gw-card ${sel ? "sel" : ""} ${tone ? `edge-${tone}` : ""} ${className}`} onClick={onClick} data-id={id}>{children}</button>
+  <div role="button" tabIndex={0} className={`gw-card ${sel ? "sel" : ""} ${tone ? `edge-${tone}` : ""} ${className}`} onClick={onClick} data-id={id}
+    onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onClick?.(e); } }}>{children}</div>
 );
 
 const PROPOSAL_LABEL = { "spec-review": "Claude's revision", board: "From your sketch board", "design-check": "Claude filled the gaps", "design-draft": "Claude's design", terminal: "Proposed from the terminal" };
@@ -317,7 +368,7 @@ function ProposalCard({ task, doc, setView, act }) {
   return (
     <Card id={`proposal-${doc}`} tone="accent" className="proposal" onClick={() => setView({ kind: "proposal", doc, at: p.at })}>
       <div className="gw-card-top"><b>{PROPOSAL_LABEL[p.kind] || "Proposal"}</b><Chip tone="accent">{p.changes.length ? `${p.changes.length} change${p.changes.length === 1 ? "" : "s"}` : "review"}</Chip>{p.stale && <Chip tone="warn" title="You edited the doc after Claude proposed this">stale</Chip>}</div>
-      {p.summary && <div className="gw-card-text">{p.summary}</div>}
+      {p.summary && <div className="gw-card-text"><RefText text={p.summary} /></div>}
       <div className="gw-row" onClick={(e) => e.stopPropagation()}>
         <button className="gw-btn primary" onClick={() => setView({ kind: "proposal", doc, at: p.at })}>Review diff</button>
         <button className="gw-btn" onClick={() => act("proposal", { doc, action: "accept" }).catch(() => {})} title="Take every change as proposed">Accept all</button>
@@ -348,7 +399,7 @@ function SpecLane({ task, sel, setSel, setView, startRun, act, run }) {
         return (
           <Card key={a.id} id={a.id} sel={sel?.id === a.id} onClick={() => setSel({ kind: "ac", id: a.id })} tone={v ? (v.testable ? "good" : "bad") : undefined}>
             <div className="gw-card-top"><b>{a.id}</b>{v && (v.testable ? <Chip tone="good">testable</Chip> : <Chip tone="bad">✗ vague</Chip>)}</div>
-            <div className="gw-card-text">{a.text}</div>
+            <div className="gw-card-text"><RefText text={a.text} /></div>
           </Card>
         );
       })}
@@ -377,7 +428,7 @@ function DesignLane({ task, sel, setSel, setView, startRun, act, run, openBoard 
       {d.ds.map((x) => (
         <Card key={x.id} id={x.id} sel={sel?.id === x.id} onClick={() => setSel({ kind: "d", id: x.id })}>
           <div className="gw-card-top"><b>{x.id}</b></div>
-          <div className="gw-card-text">{x.text}</div>
+          <div className="gw-card-text"><RefText text={x.text} /></div>
         </Card>
       ))}
       {check && !check.complete && check.issues.length > 0 && (
@@ -450,12 +501,12 @@ function PlanLane({ task, sel, setSel, startRun, run, act, openBoard }) {
         {p && <button className={`gw-btn ${d.canRevise ? "primary" : ""}`} disabled={!!run || !d.canRevise} title={d.canRevise ? "" : "Reject, modify or accept an item first"} onClick={() => startRun("plan")}>Revise plan</button>}
       </>}>
       {!p && <p className="gw-hint">Claude reads your spec, design and sketches, maps them onto the code and proposes tasks. Nothing is built until you approve every one.</p>}
-      {p?.summary && <p className="gw-hint clamp" title={p.summary}>{p.summary}</p>}
+      {p?.summary && <p className="gw-hint clamp" title={p.summary}><RefText text={p.summary} /></p>}
       {p && <button className="gw-link gw-left" onClick={() => openBoard(ASK_SKETCH_PLAN)} title="Opens the task's board and has Claude draw the plan there">✦ Sketch the plan on the board</button>}
       {p?.tasks.map((t) => (
         <Card key={t.id} id={t.id} sel={sel?.id === t.id} onClick={() => setSel({ kind: "task", id: t.id })}>
           <div className="gw-card-top"><b>{t.id}</b><Chip tone={DECISION_TONE[dec(t.id)]}>{dec(t.id)}</Chip></div>
-          <div className="gw-card-text">{t.title}</div>
+          <div className="gw-card-text"><RefText text={t.title} /></div>
           <div className="gw-card-meta">{t.acs.join(" ")} · {t.files.length} file{t.files.length === 1 ? "" : "s"}</div>
         </Card>
       ))}
@@ -463,7 +514,7 @@ function PlanLane({ task, sel, setSel, startRun, run, act, openBoard }) {
       {p?.concerns.map((c) => (
         <Card key={c.id} id={c.id} sel={sel?.id === c.id} onClick={() => setSel({ kind: "concern", id: c.id })} className="concern">
           <div className="gw-card-top"><b>{c.id}</b><Chip tone={DECISION_TONE[dec(c.id)]}>{dec(c.id)}{s.decisions[c.id]?.applied ? " ✓" : ""}</Chip></div>
-          <div className="gw-card-text">{c.text}</div>
+          <div className="gw-card-text"><RefText text={c.text} /></div>
         </Card>
       ))}
       {p?.coverage?.some((c) => !c.tasks.length || /missing/i.test(c.proof)) && (
@@ -486,7 +537,7 @@ function BuildLane({ task, sel, setSel, setView, startRun, run }) {
         {b.worktree && <button className="gw-btn" onClick={() => setView({ kind: "diff" })}>Whole diff</button>}
       </>}>
       {!d.gate.ok && s.plan && (
-        <div className="gw-note"><b>Gate closed</b>{d.gate.reasons.map((r) => <div key={r}>• {r}</div>)}</div>
+        <div className="gw-note"><b>Gate closed</b>{d.gate.reasons.map((r) => <div key={r}>• <RefText text={r} /></div>)}</div>
       )}
       {s.plan?.tasks.map((t) => {
         const r = b.tasks[t.id];
@@ -494,7 +545,7 @@ function BuildLane({ task, sel, setSel, setView, startRun, run }) {
         return (
           <Card key={t.id} id={t.id} sel={sel?.id === `b-${t.id}`} tone={BUILD_TONE[st]} onClick={() => { setSel({ kind: "built", id: `b-${t.id}`, task: t.id }); if (r?.endTree) setView({ kind: "diff", task: t.id }); }}>
             <div className="gw-card-top"><b>{t.id}</b><Chip tone={BUILD_TONE[st]}>{st === "running" ? "● running" : st}</Chip></div>
-            <div className="gw-card-text">{t.title}</div>
+            <div className="gw-card-text"><RefText text={t.title} /></div>
             {r?.files?.length > 0 && <div className="gw-card-meta">{r.files.map((f) => `${f.path.split("/").pop()} +${f.adds} −${f.dels}`).join(" · ")}</div>}
           </Card>
         );
@@ -502,7 +553,7 @@ function BuildLane({ task, sel, setSel, setView, startRun, run }) {
       {s.deviations.map((x) => (
         <Card key={x.id} id={x.id} sel={sel?.id === x.id} tone={x.decision === "pending" ? "bad" : undefined} onClick={() => setSel({ kind: "dev", id: x.id })} className="dev">
           <div className="gw-card-top"><b>{x.id}</b><Chip tone={DECISION_TONE[x.decision]}>{x.decision}</Chip></div>
-          <div className="gw-card-text">{x.what}</div>
+          <div className="gw-card-text"><RefText text={x.what} /></div>
           <div className="gw-card-meta">during {x.task}</div>
         </Card>
       ))}
@@ -538,8 +589,8 @@ function ReviewLane({ task, sel, setSel, setView, startRun, act, run }) {
           </div>
           {step >= 0 && (
             <div className="gw-step">
-              <b>{steps[step].task} · {steps[step].title}</b>
-              <p>{steps[step].narration}</p>
+              <b>{steps[step].task} · <RefText text={steps[step].title} /></b>
+              <p><RefText text={steps[step].narration} /></p>
               <div className="gw-files">{steps[step].files.map((f) => <button key={f} className="gw-link gw-mono" onClick={() => setView({ kind: "diff", task: s.build.tasks[steps[step].task]?.endTree ? steps[step].task : undefined, path: f })}>{f}</button>)}</div>
             </div>
           )}
@@ -549,19 +600,19 @@ function ReviewLane({ task, sel, setSel, setView, startRun, act, run }) {
         <div className="gw-group">
           <div className="gw-group-title">Acceptance criteria</div>
           {r.acTable.map((a) => (
-            <div key={a.ac} className="gw-ac"><Chip tone={a.status === "met" ? "good" : a.status === "partly" ? "warn" : "bad"}>{a.ac.split(":")[0]} {a.status}</Chip><span>{a.evidence}</span></div>
+            <div key={a.ac} className="gw-ac"><Chip tone={a.status === "met" ? "good" : a.status === "partly" ? "warn" : "bad"}>{a.ac.split(":")[0]} {a.status}</Chip><span><RefText text={a.evidence} /></span></div>
           ))}
         </div>
       )}
       {r.pr && (
-        <Card sel={sel?.id === "pr"} onClick={() => setSel({ kind: "pr", id: "pr" })}><div className="gw-card-top"><b>PR draft</b></div><div className="gw-card-text">{r.pr.title}</div></Card>
+        <Card sel={sel?.id === "pr"} onClick={() => setSel({ kind: "pr", id: "pr" })}><div className="gw-card-top"><b>PR draft</b></div><div className="gw-card-text"><RefText text={r.pr.title} /></div></Card>
       )}
       {r.comments.length > 0 && <div className="gw-group-title">Review comments</div>}
       {r.comments.map((c) => (
         <Card key={c.id} id={c.id} tone={c.status === "open" ? "warn" : "good"} onClick={() => setView({ kind: "diff", path: c.file, line: c.line })}>
-          <div className="gw-card-top"><b>#{c.id}</b><span className="gw-mono gw-card-meta">{c.file.split("/").pop()}:{c.line}</span><Chip tone={c.status === "open" ? "warn" : "good"}>{c.status}</Chip></div>
-          <div className="gw-card-text">{c.text}</div>
-          {c.reply && <div className="gw-card-meta">↳ {c.reply}</div>}
+          <div className="gw-card-top"><b>#{c.id}</b><span className="gw-mono gw-card-meta" onClick={(e) => e.target.closest(".code-ref") && e.stopPropagation()}><RefText text={`${c.file}:${c.line}`} /></span><Chip tone={c.status === "open" ? "warn" : "good"}>{c.status}</Chip></div>
+          <div className="gw-card-text"><RefText text={c.text} /></div>
+          {c.reply && <div className="gw-card-meta">↳ <RefText text={c.reply} /></div>}
           <div className="gw-row" onClick={(e) => e.stopPropagation()}>
             {c.status !== "resolved" && <button className="gw-link" onClick={() => act("comments", { id: c.id, status: "resolved" })}>Resolve</button>}
             <button className="gw-link" onClick={() => act("comments", { id: c.id, delete: true })}>Delete</button>
@@ -600,7 +651,7 @@ function Inspector({ task, sel, setSel, decide, busy, setView }) {
     return (
       <div className="gw-inspector">
         <div className="gw-insp-head"><b>PR draft</b>{close}</div>
-        <pre className="gw-pre">{text}</pre>
+        <pre className="gw-pre"><RefText text={text} /></pre>
         <button className="gw-btn" onClick={() => navigator.clipboard.writeText(text)}>Copy</button>
       </div>
     );
@@ -613,40 +664,40 @@ function Inspector({ task, sel, setSel, decide, busy, setView }) {
       {sel.kind === "ac" && (() => {
         const v = (task.derived.specReviewFresh ? s.spec.review.acs : null)?.find((a) => a.id === item.id);
         return <>
-          <p>{item.text}</p>
-          {v && <div className="gw-note ink"><div><b>{v.testable ? "Testable" : "Not testable yet"}:</b> {v.note}</div><div><b>Test:</b> {v.test}</div>{v.rewording && <div><b>Suggested wording:</b> {v.rewording}</div>}</div>}
+          <p><RefText text={item.text} /></p>
+          {v && <div className="gw-note ink"><div><b>{v.testable ? "Testable" : "Not testable yet"}:</b> <RefText text={v.note} /></div><div><b>Test:</b> <RefText text={v.test} /></div>{v.rewording && <div><b>Suggested wording:</b> <RefText text={v.rewording} /></div>}</div>}
         </>;
       })()}
       {sel.kind === "d" && (() => {
         const m = s.plan?.mapping?.find((x) => x.design === item.id);
-        return <><p>{item.text}</p>{m && <div className="gw-note"><b>Where it lands</b><div>{m.where}</div></div>}</>;
+        return <><p><RefText text={item.text} /></p>{m && <div className="gw-note"><b>Where it lands</b><div><RefText text={m.where} /></div></div>}</>;
       })()}
       {(sel.kind === "task" || sel.kind === "built") && <>
-        <p><b>{item.title}</b></p>
-        {item.detail && <p>{item.detail}</p>}
+        <p><b><RefText text={item.title} /></b></p>
+        {item.detail && <p><RefText text={item.detail} /></p>}
         <div className="gw-kv"><span>Serves</span>{item.acs.join(", ")}</div>
         <div className="gw-kv"><span>Design</span>{item.design.join(", ")}</div>
-        <div className="gw-kv"><span>Proof</span><code>{item.proof}</code></div>
+        <div className="gw-kv"><span>Proof</span><code><RefText text={item.proof} /></code></div>
         <div className="gw-kv"><span>Files</span>{files(item.files)}</div>
         {built?.finishedAt && <div className="gw-note">
-          <div><b>What changed:</b> {built.summary}</div>
-          {built.why && <div><b>Why:</b> {built.why}</div>}
-          {built.proof && <div><b>Proof:</b> <code>{built.proof.command}</code> → {built.proof.passed ? "passed" : "failed"}</div>}
-          {built.proof?.output && <pre className="gw-pre small">{built.proof.output}</pre>}
-          {built.surprises && built.surprises !== "none" && <div><b>Surprises:</b> {built.surprises}</div>}
+          <div><b>What changed:</b> <RefText text={built.summary} /></div>
+          {built.why && <div><b>Why:</b> <RefText text={built.why} /></div>}
+          {built.proof && <div><b>Proof:</b> <code><RefText text={built.proof.command} /></code> → {built.proof.passed ? "passed" : "failed"}</div>}
+          {built.proof?.output && <pre className="gw-pre small"><RefText text={built.proof.output} /></pre>}
+          {built.surprises && built.surprises !== "none" && <div><b>Surprises:</b> <RefText text={built.surprises} /></div>}
         </div>}
         {sel.kind === "task" && decisionBar([["approve", "Approve", "good"], ["modify", "Modify", "warn"], ["reject", "Reject", "bad"]])}
       </>}
       {sel.kind === "concern" && <>
-        <p>{item.text}</p>
-        <div className="gw-kv"><span>Evidence</span>{item.evidence}</div>
-        <div className="gw-kv"><span>Proposal</span>{item.proposal}</div>
+        <p><RefText text={item.text} /></p>
+        <div className="gw-kv"><span>Evidence</span><RefText text={item.evidence} /></div>
+        <div className="gw-kv"><span>Proposal</span><RefText text={item.proposal} /></div>
         <p className="gw-hint">Accept to have the plan apply this proposal (then revise), dismiss to keep your design.</p>
         {decisionBar([["accept", "Accept", "good"], ["dismiss", "Keep my design", "quiet"], ["modify", "Modify", "warn"]])}
       </>}
       {sel.kind === "dev" && <>
-        <p><b>{item.what}</b></p>
-        <div className="gw-kv"><span>Why</span>{item.why}</div>
+        <p><b><RefText text={item.what} /></b></p>
+        <div className="gw-kv"><span>Why</span><RefText text={item.why} /></div>
         <div className="gw-kv"><span>Task</span>{item.task}</div>
         {item.files?.length > 0 && <div className="gw-kv"><span>Files</span>{files(item.files)}</div>}
         <p className="gw-hint">Approve to let the build use these files, reject to make it stay within the plan. Then resume the build.</p>
@@ -812,7 +863,7 @@ function EditorPane({ project, slug, task, view, setView, act, setError }) {
               <span>Your doc on the left, Claude's version on the right. Press <b>↶</b> on a change to reject it, or edit the right side; then accept.</span>
               {proposal.stale && <Chip tone="warn">You edited the doc after this was proposed. The left side shows your current text.</Chip>}
             </div>
-            {proposal.changes.map((c, i) => <div key={i} className="gw-change"><b>{c.where}</b> {c.what} <span className="gw-muted">— {c.why}</span></div>)}
+            {proposal.changes.map((c, i) => <div key={i} className="gw-change"><b><RefText text={c.where} /></b> <RefText text={c.what} /> <span className="gw-muted">— <RefText text={c.why} /></span></div>)}
           </div>
           <DiffEditor docKey={`proposal|${view.doc}|${proposal.at}`} before={doc.before} after={doc.after} file="x.md" editable revert
             onChange={(t) => { draft.current = t; setDirty(true); }} />
@@ -842,7 +893,7 @@ function RunLog({ log, run, open, setOpen, last, buildStatus }) {
   return (
     <div className={`gw-log ${open ? "open" : ""}`}>
       <button className="gw-log-head" onClick={() => setOpen(!open)}>{open ? "▾" : "▸"} Activity <span className="gw-sub">{summary}</span></button>
-      {open && <div className="gw-log-body" ref={ref}>{log.map((l, i) => <div key={i}><span className="gw-time">{new Date(l.t).toLocaleTimeString()}</span> {l.line}</div>)}</div>}
+      {open && <div className="gw-log-body" ref={ref}>{log.map((l, i) => <div key={i}><span className="gw-time">{new Date(l.t).toLocaleTimeString()}</span> <RefText text={l.line} /></div>)}</div>}
     </div>
   );
 }

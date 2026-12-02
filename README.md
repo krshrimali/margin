@@ -11,6 +11,43 @@ npm start          # builds the app, then serves it at http://127.0.0.1:3311
 # or: npm run dev  # Vite dev server with hot reload at http://127.0.0.1:5173 (the API is built in)
 ```
 
+## Terminal (Ctrl+`)
+
+A built-in terminal, like VS Code's, on the whiteboard and in the Tasks view.
+
+- **Ctrl+`** opens it (it starts a terminal if there is none), focuses it, or hides it when it has focus.
+  **Ctrl+Shift+`** (or **＋**) opens another one. **▾** next to ＋ starts a specific shell.
+- **Your shell, with your environment.** On Windows the terminal starts Windows Terminal's default profile (for
+  example fish under MSYS2), else PowerShell. The other profiles, PowerShell, Command Prompt and Git Bash are
+  under ▾. Elsewhere it starts `$SHELL` as a login shell. Your profile is loaded and the environment margin was
+  started with is passed on, minus what npm adds (`npm_*`, `node_modules/.bin` on `PATH`). Set `MARGIN_SHELL` to
+  pick the shell yourself (a command line, e.g. `pwsh -NoLogo`). The font is the profile's font if it has one.
+- **Resize** by dragging the panel's top edge. **⤢** (or a double-click on the bar) maximizes the panel to fill the
+  window; **⤡** restores it. **⌄** hides it. The page above shrinks to make room, so nothing is covered.
+- Colours follow margin's light or dark theme (the board's theme on the whiteboard, the OS setting in Tasks).
+- Shells keep running while the panel is hidden, and across reloads and switches between the board and Tasks:
+  the page reattaches and replays recent output. **✕** on a tab kills that shell and everything it started.
+  A terminal no page is attached to is stopped after 30 minutes (`MARGIN_TERMINAL_IDLE_MS`).
+- Ctrl+C copies when text is selected (otherwise it interrupts) and Ctrl+V pastes. Keys typed in the terminal never
+  trigger margin's or Excalidraw's shortcuts, so e.g. Ctrl+S reaches vim or vaayu. URLs in the output open in a browser tab.
+- Only margin's own page can use the terminal: other origins are refused, and it listens on 127.0.0.1 only.
+
+**Code refs open in vaayu.** Any `path:line` that Claude writes (and that names a file on this machine) is a
+link. That includes `src/a.js:12`, `src/a.js:12-20`, `a.rs:7`, `b.ts#L4` and absolute paths. Click it to open a new
+terminal running [vaayu](https://github.com/krshrimali/vaayu) on that file at that line, started in the file's
+project (its git root). Quitting vaayu leaves you in your shell in that project.
+- On the board: the refs in Claude's cards, drawings and diagram labels, and in its handwritten ink notes, are
+  underlined. A path the card wrapped across lines is still one link. Click one.
+- Comment threads and the comments panel, walkthrough steps, suggested edits, and the running-ask status (it
+  names the file Claude is reading) also link refs: click one.
+- In the Tasks view, refs link in the task picker, every card, the inspector, proposals and their changes,
+  proofs and their output, the walkthrough, the AC table, the PR draft, review comments and Claude's replies,
+  gate reasons, errors and the activity log: click one.
+- In the Tasks editor (spec, design, plan): **Ctrl+click** one.
+
+Relative refs are looked up in the folder Claude ran in, the board's project folder (or the Tasks repository
+and its worktree), then your home folder. Set `VAAYU_BIN` if vaayu isn't on `PATH`.
+
 ## Guided tasks (☰ → *Guided tasks…*, or `/?view=tasks`)
 
 Steer Claude toward *your* solution, then see exactly what it built. Open a git repository and create a task; the
@@ -204,6 +241,9 @@ Environment variables:
 | `WHITEBOARD_FALLBACK` | `codex` | `codex` or `none` |
 | `CODEX_BIN` / `CODEX_MODEL` | `codex` / (Codex default) | fallback CLI and model |
 | `WHITEBOARD_FORCE_CODEX` | | set to `1` to always use Codex (handy for testing) |
+| `MARGIN_SHELL` | (default profile / `$SHELL`) | the terminal's shell, as a command line |
+| `MARGIN_TERMINAL_IDLE_MS` | 1800000 | stop a terminal no page has been attached to for this long |
+| `VAAYU_BIN` | `vaayu` | the editor code refs open in |
 
 Each request is logged in `data/asks/<id>/` (snapshot, prompt and result), which helps with debugging.
 
