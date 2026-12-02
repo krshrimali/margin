@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { startServer } from "./server.mjs";
 
 const temp = await mkdtemp(path.join(tmpdir(), "margin-cli-test-"));
-const bin = path.join(temp, "model");
+// A .cjs file: the server runs it with Node, which also works on Windows (no #! there).
+const bin = path.join(temp, "model.cjs");
 const calls = path.join(temp, "calls.jsonl");
 await writeFile(bin, `#!/usr/bin/env node
 const fs = require("node:fs");
@@ -35,7 +36,9 @@ try {
   let recorded = await invocations();
   assert.equal(recorded.length, 1);
   assert(recorded[0].args.includes("--restricted"));
-  assert.equal(recorded[0].args[recorded[0].args.indexOf("--tools") + 1], "");
+  // Every ask can read files (read-only): never a tool that writes or runs commands.
+  const tools = recorded[0].args[recorded[0].args.indexOf("--tools") + 1].split(",");
+  assert.deepEqual(tools.filter((t) => !["Skill", "Read", "Grep", "Glob"].includes(t)), []);
   assert.equal(recorded[0].args[recorded[0].args.indexOf("--max-budget-usd") + 1], "0.5");
 
   const original = await ask({ links: ["https://example.org/article"], attachments: [{ name: "source.txt", data: "data:text/plain;base64,Ym9hcmQ=" }] });

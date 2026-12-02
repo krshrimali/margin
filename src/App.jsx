@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Excalidraw, MainMenu, exportToBlob, getSceneVersion, serializeAsJSON } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import PenInput from "./PenInput.jsx";
@@ -13,6 +13,8 @@ import {
   useCommentCount, useOverlayShortcuts, useView,
 } from "./Overlay.jsx";
 import { withAllSteps } from "./steps.js";
+import { appTheme, inTerminal, termCwd } from "./terminal.js";
+import { CanvasRefs, RefBase, RefText } from "./Refs.jsx";
 // The open board: ?board=<id>, else the last one you had open, else "default".
 const BOARD = new URLSearchParams(location.search).get("board") || LS.get("whiteboard.lastBoard", "default");
 LS.set("whiteboard.lastBoard", BOARD);
@@ -98,6 +100,7 @@ function ClaudeControls({ api }) {
 
   useEffect(() => {
     const onKey = (e) => {
+      if (inTerminal(e)) return; // keys typed in the terminal are the shell's
       if (e.altKey && e.code === "KeyI") {
         e.preventDefault();
         e.stopPropagation();
@@ -133,6 +136,7 @@ function ClaudeControls({ api }) {
 
   useEffect(() => {
     const onKey = (e) => {
+      if (inTerminal(e)) return; // keys typed in the terminal are the shell's
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !open) {
         e.preventDefault();
         run(defaultScope, "");
@@ -168,7 +172,7 @@ function ClaudeControls({ api }) {
           {running.map((r) => (
             <div key={r.id} className="run-row">
               <span className="spinner dark" />
-              <span className="run-status" title={`${r.status}${r.choice ? ` (${r.choice})` : ""}`}>{SCOPE_SHORT[r.scope] || r.scope} · {r.status || "Working…"}</span>
+              <span className="run-status" title={`${r.status}${r.choice ? ` (${r.choice})` : ""}`}>{SCOPE_SHORT[r.scope] || r.scope} · {r.status ? <RefText text={r.status} /> : "Working…"}</span>
               {r.tokens && (
                 <span className="run-tokens" title={`${r.tokens.input} input tokens (incl. cache), ${r.tokens.output} output tokens so far${r.maxBudget ? ` · capped at $${r.maxBudget.toFixed(2)}` : ""}`}>
                   {fmtK(r.tokens.input)}↑ {fmtK(r.tokens.output)}↓
@@ -213,7 +217,7 @@ function ClaudeControls({ api }) {
               spellCheck={false}
               placeholder={defaultCwd || "default"}
               value={cwd}
-              onChange={(e) => { setCwd(e.target.value); LS.set(`whiteboard.cwd.${BOARD}`, e.target.value); }}
+              onChange={(e) => { setCwd(e.target.value); LS.set(`whiteboard.cwd.${BOARD}`, e.target.value); termCwd.set(e.target.value); }}
             />
           </label>
           <p className="hint">Claude starts in this folder and can read any directory on this machine. The folder is saved per board.</p>
@@ -247,6 +251,14 @@ export default function App() {
   const [penActive, setPenActive] = useState(false);
   const [stylusOnly, setStylusOnly] = useState(() => LS.get("whiteboard.stylusOnly", false));
   const [theme, setTheme] = useState("light");
+  // The terminal follows the board's theme and starts in the board's project folder; code refs in Claude's
+  // answers are looked up there (then in the default folder).
+  useEffect(() => { appTheme.set(theme === "dark" ? "dark" : "light"); }, [theme]);
+  useEffect(() => { termCwd.set(LS.get(`whiteboard.cwd.${BOARD}`, "")); }, []);
+  const boardCwd = useStore(termCwd);
+  const [serverCwd, setServerCwd] = useState("");
+  useEffect(() => { fetch("/api/health").then((r) => r.json()).then((h) => setServerCwd(h.claudeCwd || "")).catch(() => {}); }, []);
+  const refBases = useMemo(() => [boardCwd, serverCwd].filter(Boolean), [boardCwd, serverCwd]);
   const saveRef = useRef({ version: -1, timer: 0, thumbAt: 0, dirty: false, retired: false, queue: Promise.resolve(true) });
   const [saveStatus, setSaveStatus] = useState("saved");
   const [boardsSignal, setBoardsSignal] = useState(0);
@@ -273,6 +285,7 @@ export default function App() {
   useEffect(() => {
     const ids = Object.keys(PRESETS);
     const onKey = (e) => {
+      if (inTerminal(e)) return; // keys typed in the terminal are the shell's
       if (e.altKey && /^Digit[1-9]$/.test(e.code)) {
         const id = ids[Number(e.code.slice(5)) - 1];
         if (id) { e.preventDefault(); e.stopPropagation(); pickPen(id); }
@@ -364,6 +377,7 @@ export default function App() {
   // Ctrl+S saves the board now (files: ☰ menu → Save to…)
   useEffect(() => {
     const onKey = (e) => {
+      if (inTerminal(e)) return; // keys typed in the terminal are the shell's
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "s") {
         e.preventDefault();
         e.stopPropagation();
@@ -447,6 +461,7 @@ export default function App() {
   if (!loaded) return null;
   if (loadFailure) return <p role="alert">Board could not be loaded ({loadFailure}). <button onClick={() => location.reload()}>Retry</button></p>;
   return (
+    <RefBase.Provider value={refBases}>
     <div className={`app ${penActive ? "pen-active" : ""} theme-${theme}`}>
       <Excalidraw
         excalidrawAPI={(a) => { setApi(a); window.excalidrawAPI = a; }}
@@ -480,6 +495,7 @@ export default function App() {
         </a>
       )}
       <Boards board={BOARD} status={saveStatus} onOpen={openBoard} flush={flushBoard} retire={(value) => { saveRef.current.retired = value; }} openSignal={boardsSignal} />
+      <CanvasRefs view={view} bases={refBases} />
       <PickHighlights view={view} />
       <CommentPins view={view} />
       {api && <SelectionBar api={api} view={view} board={BOARD} onAsk={ask} />}
@@ -506,5 +522,6 @@ export default function App() {
       />
       {api && <PenInput api={api} active={penActive} penId={penId} pen={penSettings[penId]} stylusOnly={stylusOnly} />}
     </div>
+    </RefBase.Provider>
   );
 }

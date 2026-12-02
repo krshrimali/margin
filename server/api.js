@@ -17,6 +17,7 @@ import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { createTasks } from "./tasks.js";
+import { terminalApi } from "./terminal.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DATA_DIR = path.resolve(process.env.WHITEBOARD_DATA || path.join(ROOT, "data"));
@@ -68,6 +69,9 @@ async function uniqueId(title) {
   return id;
 }
 
+// A CLI given as a JavaScript file runs with this Node (Windows can't start a script by its #! line).
+const spawnCli = (bin, args, opts) => (/\.[cm]?js$/i.test(bin) ? spawn(process.execPath, [bin, ...args], opts) : spawn(bin, args, opts));
+
 const expandHome = (p) => (p.startsWith("~") ? path.join(process.env.HOME || "", p.slice(1)) : p);
 
 function send(res, status, body) {
@@ -103,7 +107,7 @@ function runClaude({ content, args, cwd, timeoutMs, onEvent, onChild }) {
       "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
       "--restricted", "--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", "", ...args,
     ];
-    const child = spawn(CLAUDE_BIN, fullArgs, { cwd, env: process.env, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawnCli(CLAUDE_BIN, fullArgs, { cwd, env: process.env, stdio: ["pipe", "pipe", "pipe"] });
     onChild?.(child);
     let buf = "";
     let err = "";
@@ -200,7 +204,7 @@ async function runCodex({ prompt, images, cwd, schema, timeoutMs, onStatus, onCh
   for (const img of images) args.push("--image", img);
   args.push("--", "-"); // prompt from stdin
   return new Promise((resolve, reject) => {
-    const child = spawn(CODEX_BIN, args, { cwd, env: process.env, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawnCli(CODEX_BIN, args, { cwd, env: process.env, stdio: ["pipe", "pipe", "pipe"] });
     onChild?.(child);
     let buf = "", err = "", text = "", threadId = null, failure = null;
     const timer = setTimeout(() => {
@@ -515,11 +519,16 @@ const MODEL_RE = /^[a-z0-9][a-z0-9.\-_\[\]]{0,60}$/i;
 const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 const EDIT_MODES = new Set(["auto", "ask", "off"]);
 
-function toolStatus(block) {
+function toolStatus(block, cwd) {
   const i = block.input || {};
   const short = (s) => String(s || "").replace(/\s+/g, " ").slice(0, 60);
+  // The file as a path (relative to where Claude runs when it's inside), so the status links to it.
+  const where = (f) => {
+    const rel = cwd ? path.relative(cwd, f) : "";
+    return (rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : f).replace(/\\/g, "/");
+  };
   switch (block.name) {
-    case "Read": return `Reading ${short(path.basename(i.file_path || ""))}`;
+    case "Read": return `Reading ${where(String(i.file_path || ""))}${i.offset ? `:${i.offset}` : ""}`;
     case "Grep": return `Searching for "${short(i.pattern)}"`;
     case "Glob": return `Looking for ${short(i.pattern)}`;
     case "Bash": return `Running ${short(i.command)}`;
@@ -758,7 +767,7 @@ async function handleAsk(req, res) {
               }
             }
           } else if (ev.type === "assistant") {
-            for (const b of ev.message?.content || []) if (b.type === "tool_use") emit({ type: "status", text: toolStatus(b) + "…" });
+            for (const b of ev.message?.content || []) if (b.type === "tool_use") emit({ type: "status", text: toolStatus(b, cwd) + "…" });
           }
         },
       });
@@ -866,6 +875,7 @@ export async function apiHandler(req, res, next) {
   const url = new URL(req.url, "http://localhost");
   if (!url.pathname.startsWith("/api/")) return next?.();
   try {
+    if (await terminalApi(req, res, url, { readBody, send })) return;
     if (url.pathname === "/api/health") {
       return send(res, 200, {
         ok: true, claudeCwd: CLAUDE_CWD, model: CLAUDE_MODEL || "default", selectModel: SELECT_MODEL, fallback: FALLBACK,

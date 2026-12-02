@@ -10,6 +10,8 @@ import { comments, picks, prefs, ui, rid, updateThread, updateMessage, useStore,
 import { FILE_BYTES, ATTACHMENT_BYTES, FILE_COUNT } from "./limits.js";
 import { player, startWalkthrough, goToStep, endWalkthrough, hasSteps } from "./steps.js";
 import { exportToBlob } from "@excalidraw/excalidraw";
+import { findRefs, inTerminal } from "./terminal.js";
+import { RefText } from "./Refs.jsx";
 
 // ------------------------------------------------------------ viewport ----
 /** Re-render on pan, zoom, selection and element changes (throttled to animation frames). */
@@ -559,8 +561,8 @@ function Suggestions({ api, p }) {
           <li key={i} className={p.state[i]}>
             <span className="k">{KIND_ICON[l.kind] || "•"}</span>
             <span className="grow">
-              {l.text}
-              {l.detail && <span className="muted"> · {l.detail}</span>}
+              <RefText text={l.text} />
+              {l.detail && <span className="muted"> · <RefText text={l.detail} /></span>}
               {l.swatches?.map((c) => <span key={c} className="sw" style={{ background: c }} />)}
             </span>
             {p.state[i] === "pending" ? (
@@ -583,7 +585,7 @@ function Suggestions({ api, p }) {
   );
 }
 
-function Message({ m, api, board, threadId }) {
+function Message({ m, api, board, threadId, cwd }) {
   const [proposals, setProposals] = useState([]);
   useEffect(() => onProposalsChange(setProposals), []);
   const live = m.proposalId && proposals.find((p) => p.id === m.proposalId);
@@ -606,7 +608,7 @@ function Message({ m, api, board, threadId }) {
       ) : m.error ? (
         <div className="msg-error">{m.error}</div>
       ) : (
-        <div className="msg-text">{m.text}</div>
+        <div className="msg-text">{m.pending ? m.text : <RefText text={m.text} also={cwd} />}</div>
       )}
       {m.pending && m.text && <div className="msg-status">{m.status}{m.tokens && <span className="muted small"> {fmtTokens(m.tokens.output)} tokens out</span>}</div>}
       {!m.pending && (m.drew || m.inked || m.edited || m.proposalId || m.costUsd > 0) && (
@@ -657,7 +659,7 @@ export function ThreadPopover({ api, view, board }) {
   });
   useEffect(() => {
     if (!t) return;
-    const onKey = (e) => { if (e.key === "Escape") close(); };
+    const onKey = (e) => { if (e.key === "Escape" && !inTerminal(e)) close(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [t?.id, close]);
@@ -693,7 +695,7 @@ export function ThreadPopover({ api, view, board }) {
       </div>
       {t.messages.length > 0 && (
         <div className="thread-msgs" ref={scroller}>
-          {t.messages.map((m) => <Message key={m.id} m={m} api={api} board={board} threadId={t.id} />)}
+          {t.messages.map((m) => <Message key={m.id} m={m} api={api} board={board} threadId={t.id} cwd={t.cwd} />)}
         </div>
       )}
       {pending ? (
@@ -744,11 +746,13 @@ export function CommentsPanel({ api }) {
       {shown.map((t) => {
         const last = t.messages[t.messages.length - 1];
         return (
-          <button key={t.id} className={`thread-row ${t.resolved ? "resolved" : ""} ${u.openThread === t.id ? "current" : ""}`} onClick={() => goto(t)}>
+          // a row, not a <button>: the code refs in its preview are links of their own
+          <div key={t.id} role="button" tabIndex={0} className={`thread-row ${t.resolved ? "resolved" : ""} ${u.openThread === t.id ? "current" : ""}`}
+            onClick={() => goto(t)} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); goto(t); } }}>
             <div className="row-top"><b>{t.label}</b><span className="when">{ago(last?.at || t.createdAt)}</span></div>
-            <div className="row-text">{last?.pending ? "✦ replying…" : `${last?.author === "claude" ? "✦ " : ""}${(last?.text || last?.error || "").slice(0, 120)}`}</div>
+            <div className="row-text">{last?.pending ? "✦ replying…" : <>{last?.author === "claude" ? "✦ " : ""}<RefText text={preview(last?.text || last?.error || "")} also={t.cwd} /></>}</div>
             <div className="row-meta">{t.messages.length} message{t.messages.length === 1 ? "" : "s"}{t.resolved ? " · resolved" : ""}</div>
-          </button>
+          </div>
         );
       })}
     </div>
@@ -772,6 +776,13 @@ export function ProposalsPanel({ api }) {
       <Suggestions api={api} p={p} />
     </div>
   );
+}
+
+// The first 120 characters of a message, never cutting a code ref in half.
+function preview(text, max = 120) {
+  if (text.length <= max) return text;
+  const cut = findRefs(text).find((r) => r.start < max && r.end > max);
+  return text.slice(0, cut ? cut.end : max) + "…";
 }
 
 // -------------------------------------------------------------- export ----
@@ -842,6 +853,7 @@ export function StepPlayer({ api }) {
   useEffect(() => {
     if (!p || !api) return;
     const onKey = (e) => {
+      if (inTerminal(e)) return; // keys typed in the terminal are the shell's
       const tag = document.activeElement?.tagName;
       if (tag === "TEXTAREA" || tag === "INPUT") return;
       const sel = Object.values(api.getAppState().selectedElementIds || {}).some(Boolean);
@@ -863,7 +875,7 @@ export function StepPlayer({ api }) {
       </div>
       <div className="step-body">
         <span className="step-num">Step {p.index + 1} of {p.steps.length}</span>
-        <p>{s.say || "…"}</p>
+        <p>{s.say ? <RefText text={s.say} /> : "…"}</p>
       </div>
       <div className="step-actions">
         <button className="btn ghost" disabled={p.index === 0} onClick={() => goToStep(api, p.index - 1)}>◀ Back</button>
@@ -884,6 +896,7 @@ export function useOverlayShortcuts(api) {
   useEffect(() => {
     if (!api) return;
     const onKey = (e) => {
+      if (inTerminal(e)) return; // keys typed in the terminal are the shell's
       if (!e.altKey || e.ctrlKey || e.metaKey) return;
       const tag = document.activeElement?.tagName;
       if ((tag === "TEXTAREA" || tag === "INPUT") && e.code !== "KeyK") return;

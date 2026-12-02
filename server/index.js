@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { apiHandler } from "./api.js";
+import { attachTerminal } from "./terminal.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = path.join(ROOT, "dist");
@@ -34,6 +35,6 @@ function serveStatic(req, res) {
   fs.createReadStream(file).pipe(res);
 }
 
-http
-  .createServer((req, res) => apiHandler(req, res, () => serveStatic(req, res)))
-  .listen(PORT, HOST, () => console.log(`Whiteboard running at http://${HOST}:${PORT}`));
+const server = http.createServer((req, res) => apiHandler(req, res, () => serveStatic(req, res)));
+attachTerminal(server);
+server.listen(PORT, HOST, () => console.log(`Whiteboard running at http://${HOST}:${PORT}`));

@@ -1,0 +1,66 @@
+/* Built-in terminal panel (Terminal.jsx). The page above shrinks by --mterm-h to make room for it. */
+.app { height: calc(100% - var(--mterm-h, 0px)) !important; }
+.gw { bottom: var(--mterm-h, 0px) !important; }
+
+.mterm {
+  --mt-bg: #ffffff; --mt-bar: #f7f7f9; --mt-fg: #1b1b1f; --mt-muted: rgba(0,0,0,.55); --mt-border: rgba(0,0,0,.12);
+  --mt-hover: #f1f0ff; --mt-on: #e0dfff; --mt-accent: #6741d9;
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; display: flex; flex-direction: column;
+  background: var(--mt-bg); color: var(--mt-fg); border-top: 1px solid var(--mt-border);
+  box-shadow: 0 -2px 12px rgba(0,0,0,.08); font: 12px system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.mterm-dark {
+  --mt-bg: #232329; --mt-bar: #1b1b20; --mt-fg: #e3e3e8; --mt-muted: rgba(255,255,255,.55); --mt-border: rgba(255,255,255,.12);
+  --mt-hover: #2e2d39; --mt-on: #403e6a; --mt-accent: #a8a5ff;
+}
+.mterm.max { top: 0; height: auto !important; border-top: 0; }
+.mterm.dragging, .mterm.dragging * { user-select: none; cursor: ns-resize !important; }
+
+.mterm-resize { position: absolute; left: 0; right: 0; top: -4px; height: 8px; cursor: ns-resize; z-index: 2; }
+.mterm-resize:hover, .mterm.dragging .mterm-resize { background: linear-gradient(transparent 3px, var(--mt-accent) 3px, var(--mt-accent) 5px, transparent 5px); }
+
+.mterm-bar { display: flex; align-items: center; gap: 4px; height: 32px; padding: 0 6px 0 12px; background: var(--mt-bar); border-bottom: 1px solid var(--mt-border); flex: none; }
+.mterm-label { font-weight: 600; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--mt-muted); margin-right: 8px; }
+.mterm-tabs { display: flex; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; align-self: stretch; align-items: center; }
+.mterm-tab { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 4px 0 9px; border-radius: 6px; cursor: pointer; white-space: nowrap; max-width: 240px; color: var(--mt-muted); flex: none; }
+.mterm-tab:hover { background: var(--mt-hover); color: var(--mt-fg); }
+.mterm-tab.on { background: var(--mt-on); color: var(--mt-fg); box-shadow: inset 0 -2px 0 var(--mt-accent); }
+.mterm-tab.exited .mterm-tab-name { text-decoration: line-through; opacity: .7; }
+.mterm-tab-ic { font: 600 11px ui-monospace, monospace; color: var(--mt-accent); }
+.mterm-tab-name { overflow: hidden; text-overflow: ellipsis; }
+.mterm-x { border: 0; background: none; color: inherit; opacity: 0; cursor: pointer; font-size: 10px; width: 18px; height: 18px; border-radius: 4px; padding: 0; }
+.mterm-tab:hover .mterm-x, .mterm-tab.on .mterm-x { opacity: .6; }
+.mterm-x:hover { opacity: 1 !important; background: rgba(224,49,49,.15); color: #e03131; }
+.mterm-btn { border: 0; background: none; color: var(--mt-fg); cursor: pointer; width: 26px; height: 24px; border-radius: 6px; font-size: 14px; line-height: 1; opacity: .75; padding: 0; }
+.mterm-btn:hover { background: var(--mt-hover); opacity: 1; }
+.mterm-new { position: relative; display: flex; }
+.mterm-caret { width: 16px; font-size: 10px; }
+.mterm-menu { position: absolute; left: 0; top: 28px; z-index: 3; min-width: 200px; padding: 4px; border-radius: 8px; background: var(--mt-bg); box-shadow: 0 6px 20px rgba(0,0,0,.22), 0 0 0 1px var(--mt-border); }
+.mterm-menu button { display: block; width: 100%; text-align: left; border: 0; background: none; color: var(--mt-fg); padding: 7px 10px; border-radius: 6px; cursor: pointer; font: 13px system-ui, sans-serif; }
+.mterm-menu button:hover { background: var(--mt-hover); }
+.mterm-muted { color: var(--mt-muted); font-size: 11px; }
+.mterm-muted.pad { padding: 8px 10px; }
+.mterm-spacer { flex: 1; }
+
+.mterm-body { position: relative; flex: 1; min-height: 0; background: var(--mt-bg); }
+.mterm-view { position: absolute; inset: 6px 4px 2px 12px; }
+.mterm-view .xterm { height: 100%; }
+.mterm-view .xterm-viewport { background: transparent !important; scrollbar-width: thin; scrollbar-color: var(--mt-border) transparent; }
+
+.mterm-notice { position: fixed; left: 50%; bottom: calc(var(--mterm-h, 0px) + 18px); transform: translateX(-50%); z-index: 41; padding: 8px 14px; border-radius: 8px; background: #1b1b1f; color: #fff; font: 13px system-ui, sans-serif; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+.mterm-notice.mterm-dark { background: #e3e3e8; color: #1b1b1f; }
+
+/* Code refs that open in the terminal with vaayu */
+.code-ref { color: var(--wb-accent, var(--gw-accent, #6741d9)); text-decoration: underline dotted; text-underline-offset: 2px; cursor: pointer; border: 0; background: none; padding: 0; font: inherit; overflow-wrap: anywhere; text-align: inherit; }
+.code-ref:hover { text-decoration-style: solid; }
+.code-ref::after { content: " ↗"; font-size: .8em; opacity: .55; }
+.ref-layer { position: fixed; inset: 0; pointer-events: none; z-index: 3; overflow: hidden; }
+.ref-hot { position: absolute; pointer-events: auto; cursor: pointer; border-bottom: 1.5px dotted #6741d9; box-sizing: border-box; border-radius: 2px; }
+.ref-hot:hover { background: rgba(103,65,217,.12); border-bottom-style: solid; }
+.theme-dark .ref-hot { border-bottom-color: #b197fc; }
+.pen-active .ref-hot, .ref-layer.busy .ref-hot { pointer-events: none; }
+.cm-ref { text-decoration: underline dotted; text-underline-offset: 2px; }
+body.cm-ref-live .cm-ref { cursor: pointer; text-decoration-style: solid; color: var(--gw-accent, #6741d9); }
+
+/* comment rows are <div role=button> (their previews hold links) */
+.thread-row { box-sizing: border-box; }

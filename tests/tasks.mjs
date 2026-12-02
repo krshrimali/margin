@@ -1,6 +1,5 @@
 // Guided tasks API: create → spec/design ready → plan (imported or fake Claude) → decisions → gate → build → diff.
-// Claude is replaced by a fake CLI on POSIX systems; on Windows the run steps are skipped (a script without .exe
-// can't be spawned there) and the rest still runs.
+// Claude is replaced by a fake CLI (a .cjs file the server runs with Node).
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtemp, readFile, writeFile, rm, mkdir } from "node:fs/promises";
@@ -18,7 +17,7 @@ await writeFile(path.join(repo, "main.rs"), "fn main() {}\n");
 git("add", ".");
 git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init");
 
-const fakeClaude = path.join(temp, "claude");
+const fakeClaude = path.join(temp, "claude.cjs"); // run with Node by the server, so it works on Windows too
 await writeFile(fakeClaude, `#!/usr/bin/env node
 const fs = require("node:fs");
 const args = process.argv.slice(2);
@@ -34,7 +33,7 @@ else if (schema.properties?.revised) out = { acs: [], gaps: [], issues: [], comp
 else out = { acs: [], gaps: [], summary: "ok" };
 console.log(JSON.stringify({ type: "result", result: "", structured_output: out, total_cost_usd: 0 }));
 `, { mode: 0o755 });
-const canRun = process.platform !== "win32";
+const canRun = true;
 const server = await startServer({ CLAUDE_BIN: fakeClaude });
 const J = (method, body) => ({ method, headers: { "content-type": "application/json" }, body: JSON.stringify({ project: repo, ...body }) });
 const call = async (url, opts) => {
